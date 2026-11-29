@@ -345,3 +345,33 @@ fn debug_output_hides_secrets() {
         "MasterKey(..)"
     );
 }
+
+#[test]
+fn kdf_text_form() {
+    let a: Kdf = "argon2id:3:64:4".parse().unwrap();
+    assert_eq!(
+        a,
+        Kdf::Argon2id {
+            iterations: 3,
+            memory_mib: 64,
+            parallelism: 4
+        }
+    );
+    assert_eq!(a.to_string(), "argon2id:3:64:4");
+    assert_eq!(
+        "PBKDF2:600000".parse::<Kdf>().unwrap(),
+        Kdf::Pbkdf2 {
+            iterations: 600_000
+        }
+    );
+    for bad in [
+        "argon2id:3:64",
+        "pbkdf2:abc",
+        "scrypt:1",
+        "pbkdf2:100",
+        "argon2id:1:64:4",
+        "",
+    ] {
+        assert!(bad.parse::<Kdf>().is_err(), "{bad:?}");
+    }
+}

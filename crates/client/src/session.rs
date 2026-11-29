@@ -1,0 +1,234 @@
+//! The whole read-only flow: KDF settings, login with its challenges, sync,
+//! unlock and checking the items. The CLI supplies the prompts; the tests
+//! supply scripted ones.
+//!
+//! KDF settings come from the person when they give them, and from prelogin
+//! only otherwise: bitwarden.com answers prelogin with decoy settings unless
+//! the request looks like its web vault (zettels
+//! findings/bitwarden-prelogin-needs-web-origin.md). Settings the person
+//! gives are also safer: a hostile server cannot weaken them.
+
+use lisette_core::{Error as CryptoError, Kdf, MasterKey, kdf::normalize_email};
+use zeroize::Zeroizing;
+
+use crate::{
+    Api, ApiError, TwoFactorAnswer, TwoFactorProvider,
+    vault::{self, AccountFormat, Report},
+};
+
+/// What the flow needs from the person running it.
+pub trait Prompts {
+    /// Pick one of the account's two-step methods. Only called with
+    /// supported ones.
+    fn choose_two_factor(
+        &mut self,
+        providers: &[TwoFactorProvider],
+    ) -> Result<TwoFactorProvider, String>;
+    /// Ask for a code (two-step or new-device), describing where it came from.
+    fn code(&mut self, label: &str) -> Result<Zeroizing<String>, String>;
+    /// Tell the person something (no secrets are ever passed).
+    fn note(&mut self, message: &str);
+}
+
+/// The result of a diagnostic run: the report plus login facts, all safe
+/// to share.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Diagnosis {
+    /// From the login answer's `accountKeys`.
+    pub login_account_format: Option<AccountFormat>,
+    /// Where the wrapped user key came from.
+    pub wrapped_key_source: Option<&'static str>,
+    /// The wrapped user key's type digit.
+    pub wrapped_key_type: Option<char>,
+    /// The wrapped private key's type digit.
+    pub private_key_type: Option<char>,
+    /// Where the KDF settings came from: "given" or "prelogin".
+    pub kdf_source: Option<&'static str>,
+    /// The KDF settings the login answer names for the account, when it does.
+    pub login_kdf: Option<Kdf>,
+    /// Whether the login answer's KDF and salt are the ones used (`None`
+    /// when the answer has no unlock block).
+    pub kdf_matches_login: Option<bool>,
+    /// Which branch the login took.
+    pub login_path: Option<&'static str>,
+    /// The vault report.
+    pub report: Report,
+}
+
+fn type_digit(s: &str) -> Option<char> {
+    let b = s.as_bytes();
+    (b.len() > 1 && b[0].is_ascii_digit() && b[1] == b'.').then(|| b[0] as char)
+}
+
+/// Logs in once (plus at most one retry with a code the person typed),
+/// syncs, and checks every item. Never retries on its own: repeated
+/// failures can lock an account.
+///
+/// `kdf`: the account's KDF settings when the person knows them (the salt
+/// is then the normalized email); `None` asks the server's prelogin.
+///
+/// On an error after login, the partial [`Diagnosis`] is returned with it.
+pub fn diagnose(
+    api: &Api,
+    email: &str,
+    password: &Zeroizing<String>,
+    kdf: Option<Kdf>,
+    prompts: &mut dyn Prompts,
+) -> Result<Diagnosis, Box<(String, Diagnosis)>> {
+    let mut d = Diagnosis::default();
+    let fail = |msg: String, d: &Diagnosis| Box::new((msg, d.clone()));
+    if email.trim().is_empty() || password.is_empty() {
+        return Err(fail(
+            "email and master password must not be empty".into(),
+            &d,
+        ));
+    }
+
+    let (kdf, salt) = match kdf {
+        Some(k) => {
+            d.kdf_source = Some("given");
+            (k, normalize_email(email))
+        }
+        None => {
+            let p = api
+                .prelogin(email)
+                .map_err(|e| fail(format!("prelogin: {e}"), &d))?;
+            d.kdf_source = Some("prelogin");
+            (p.kdf, p.salt)
+        }
+    };
+    prompts.note("Deriving the master key...");
+    let master_key = MasterKey::derive(password.as_bytes(), &salt, &kdf)
+        .map_err(|e| fail(format!("deriving the master key: {e}"), &d))?;
+    let hash = Zeroizing::new(master_key.server_hash(password.as_bytes()));
+
+    let token = match api.login_password(email, &hash, None, None) {
+        Ok(t) => {
+            d.login_path = Some("direct");
+            t
+        }
+        Err(ApiError::TwoFactorRequired(challenge)) => {
+            let supported: Vec<_> = challenge
+                .providers
+                .iter()
+                .copied()
+                .filter(|p| !matches!(p, TwoFactorProvider::Other(_)))
+                .collect();
+            let listed: Vec<String> = challenge.providers.iter().map(|p| p.label()).collect();
+            prompts.note(&format!(
+                "Two-step login required. Enabled methods: {}",
+                listed.join(", ")
+            ));
+            if supported.is_empty() {
+                return Err(fail(
+                    "none of this account's two-step methods are supported yet".into(),
+                    &d,
+                ));
+            }
+            let provider = if supported.len() == 1 {
+                supported[0]
+            } else {
+                prompts
+                    .choose_two_factor(&supported)
+                    .map_err(|e| fail(e, &d))?
+            };
+            if provider == TwoFactorProvider::Email {
+                api.send_email_code(email, &hash)
+                    .map_err(|e| fail(format!("sending the email code: {e}"), &d))?;
+                prompts.note("A code was sent to the account's email.");
+            }
+            let code = prompts
+                .code(&format!("Code from {}: ", provider.label()))
+                .map_err(|e| fail(e, &d))?;
+            d.login_path = Some("two-step");
+            api.login_password(
+                email,
+                &hash,
+                Some(&TwoFactorAnswer { provider, code }),
+                None,
+            )
+            .map_err(|e| fail(format!("login: {e}"), &d))?
+        }
+        Err(ApiError::NewDeviceVerificationRequired) => {
+            prompts.note("Bitwarden emailed a code to verify this new device.");
+            let code = prompts
+                .code("Device verification code: ")
+                .map_err(|e| fail(e, &d))?;
+            d.login_path = Some("new-device");
+            api.login_password(email, &hash, None, Some(&code))
+                .map_err(|e| fail(format!("login: {e}"), &d))?
+        }
+        Err(ApiError::InvalidCredentials) if d.kdf_source == Some("prelogin") => {
+            return Err(fail(
+                format!(
+                    "login: {}. If the password is right, the server may have sent decoy KDF \
+                     settings ({kdf}): give the account's settings from the web vault's \
+                     Settings > Security > Keys with --kdf",
+                    ApiError::InvalidCredentials
+                ),
+                &d,
+            ));
+        }
+        Err(e) => return Err(fail(format!("login: {e}"), &d)),
+    };
+    drop(hash);
+
+    d.login_account_format = Some(vault::account_format(token.account_keys.as_ref()));
+    d.login_kdf = token.unlock_kdf;
+    d.kdf_matches_login = token.unlock_kdf.map(|login_kdf| {
+        // A missing salt means the normalized email.
+        let login_salt = token
+            .unlock_salt
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(normalize_email)
+            .unwrap_or_else(|| normalize_email(email));
+        login_kdf == kdf && login_salt == normalize_email(&salt)
+    });
+
+    let sync = api
+        .sync(&token.access_token)
+        .map_err(|e| fail(format!("sync: {e}"), &d))?;
+    let profile = sync
+        .get("profile")
+        .ok_or_else(|| fail("sync: no profile".into(), &d))?;
+    let (wrapped, source) = match (
+        &token.master_key_wrapped_user_key,
+        profile.get("key").and_then(|k| k.as_str()),
+    ) {
+        (Some(w), _) => (w.as_str(), token.wrapped_key_source),
+        (None, Some(w)) => (w, "sync profile.key"),
+        (None, None) => {
+            return Err(fail(
+                "no wrapped user key in the login or sync answer".into(),
+                &d,
+            ));
+        }
+    };
+    d.wrapped_key_source = Some(source);
+    d.wrapped_key_type = type_digit(wrapped);
+    d.private_key_type = profile
+        .get("accountKeys")
+        .and_then(|a| a.get("publicKeyEncryptionKeyPair"))
+        .and_then(|p| p.get("wrappedPrivateKey"))
+        .or_else(|| profile.get("privateKey"))
+        .and_then(|v| v.as_str())
+        .and_then(type_digit);
+
+    let keys = match vault::unlock(&master_key, wrapped, profile, &mut d.report) {
+        Ok(k) => k,
+        Err(CryptoError::InvalidMac) => {
+            // The server accepted the password, so it is right: the master
+            // key came out different, from a salt or KDF mismatch.
+            return Err(fail(
+                "the user key did not decrypt although the server accepted the password: \
+                 the KDF settings or salt used do not match the ones the key was wrapped with"
+                    .into(),
+                &d,
+            ));
+        }
+        Err(e) => return Err(fail(format!("unlocking the user key: {e}"), &d)),
+    };
+    vault::check_items(&sync, &keys, &mut d.report);
+    Ok(d)
+}

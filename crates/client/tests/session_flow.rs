@@ -1,0 +1,365 @@
+//! The whole `lisette diag` flow, end to end against the fake server, with
+//! bitwarden/sdk-internal's test@bitwarden.com sample account: prelogin, a
+//! new-device challenge, login, sync, unlock and the item check.
+
+mod common;
+
+use std::collections::HashMap;
+
+use common::fake_server;
+use lisette_client::{
+    Api, LISETTE_MACOS, TwoFactorProvider,
+    session::{self, Prompts},
+    vault::AccountFormat,
+};
+use lisette_core::{Kdf, KeyFormat, MasterKey};
+use serde_json::json;
+use zeroize::Zeroizing;
+
+fn fixtures() -> HashMap<String, String> {
+    [
+        include_str!("../../core/tests/fixtures/sdk_accounts.txt"),
+        include_str!("fixtures/sdk_items.txt"),
+    ]
+    .iter()
+    .flat_map(|f| f.lines())
+    .filter(|l| !l.starts_with('#') && !l.is_empty())
+    .map(|l| {
+        let (k, v) = l.split_once('=').unwrap();
+        (k.to_owned(), v.to_owned())
+    })
+    .collect()
+}
+
+fn leak(v: serde_json::Value) -> &'static str {
+    Box::leak(v.to_string().into_boxed_str())
+}
+
+/// Answers each prompt from a script and records the notes.
+#[derive(Default)]
+struct Scripted {
+    codes: Vec<&'static str>,
+    asked: Vec<String>,
+}
+
+impl Prompts for Scripted {
+    fn choose_two_factor(&mut self, p: &[TwoFactorProvider]) -> Result<TwoFactorProvider, String> {
+        Ok(p[0])
+    }
+    fn code(&mut self, label: &str) -> Result<Zeroizing<String>, String> {
+        self.asked.push(label.to_owned());
+        Ok(Zeroizing::new(self.codes.remove(0).to_owned()))
+    }
+    fn note(&mut self, _: &str) {}
+}
+
+const EMAIL: &str = "Test@Bitwarden.com";
+const PASSWORD: &str = "asdfasdfasdf";
+
+#[test]
+fn diag_end_to_end_with_new_device_check() {
+    let f = fixtures();
+    let prelogin = leak(json!({
+        "kdfSettings": { "kdfType": 0, "iterations": 600000 }, "salt": "test@bitwarden.com"
+    }));
+    let new_device =
+        r#"{"error":"device_error","ErrorModel":{"Message":"new device verification required"}}"#;
+    let token = leak(json!({
+        "access_token": "tok-xyz", "token_type": "Bearer", "expires_in": 3600,
+        "Key": f["v1.protected_user_key"], "PrivateKey": f["v1.private_key"], "AccountKeys": null,
+        "UserDecryptionOptions": { "MasterPasswordUnlock": {
+            "Kdf": { "KdfType": 0, "Iterations": 600000 },
+            "MasterKeyEncryptedUserKey": f["v1.protected_user_key"],
+            "Salt": "test@bitwarden.com",
+        }},
+    }));
+    let sync = leak(json!({
+        "profile": {
+            "key": f["v1.protected_user_key"],
+            "privateKey": f["v1.private_key"],
+            "organizations": [{ "id": f["org_item.org_id"], "key": f["v1.org_key"] }],
+        },
+        "ciphers": [
+            { "type": 1, "organizationId": f["org_item.org_id"], "name": f["org_item.name"], "deletedDate": null },
+            { "type": 1, "organizationId": null, "name": f["user_item.name"], "deletedDate": "2024-06-01T00:00:00Z" },
+        ],
+    }));
+    let (ep, seen) = fake_server(vec![
+        (200, prelogin, None),
+        (400, new_device, None),
+        (200, token, None),
+        (200, sync, None),
+    ]);
+
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-000000000002".into(),
+    );
+    let mut prompts = Scripted {
+        codes: vec!["123456"],
+        ..Default::default()
+    };
+    let d = session::diagnose(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        None,
+        &mut prompts,
+    )
+    .unwrap();
+
+    assert_eq!(prompts.asked, ["Device verification code: "]);
+    assert_eq!(d.login_path, Some("new-device"));
+    assert_eq!(d.login_account_format, Some(AccountFormat::V1));
+    assert_eq!(
+        d.wrapped_key_source,
+        Some("login userDecryptionOptions.masterPasswordUnlock")
+    );
+    assert_eq!(
+        (d.wrapped_key_type, d.private_key_type),
+        (Some('2'), Some('2'))
+    );
+    assert_eq!(d.kdf_source, Some("prelogin"));
+    assert_eq!(d.kdf_matches_login, Some(true));
+    assert_eq!(
+        d.login_kdf,
+        Some(Kdf::Pbkdf2 {
+            iterations: 600_000
+        })
+    );
+    let r = &d.report;
+    assert_eq!(r.user_key_format, Some(KeyFormat::AesCbcHmac));
+    assert!(r.private_key_ok);
+    assert_eq!((r.orgs_total, r.orgs_unwrapped), (1, 1));
+    assert_eq!((r.names_ok, r.items_deleted), (2, 1));
+    assert!(r.name_failures.is_empty());
+
+    // What the server received: the SDK's hash for this password, the code.
+    let expected_hash = MasterKey::derive(
+        PASSWORD.as_bytes(),
+        EMAIL,
+        &Kdf::Pbkdf2 {
+            iterations: 600_000,
+        },
+    )
+    .unwrap()
+    .server_hash(PASSWORD.as_bytes());
+    let seen = seen.lock().unwrap();
+    let paths: Vec<&str> = seen.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/identity/accounts/prelogin/password",
+            "/identity/connect/token",
+            "/identity/connect/token",
+            "/api/sync?excludeDomains=true",
+        ]
+    );
+    assert_eq!(seen[1].form()["password"], expected_hash);
+    assert_eq!(seen[2].form()["newDeviceOtp"], "123456");
+    assert_eq!(seen[3].headers["authorization"], "Bearer tok-xyz");
+}
+
+#[test]
+fn wrong_salt_is_explained_not_reported_as_a_bad_password() {
+    let f = fixtures();
+    // The server accepts the login but its prelogin salt is not the one the
+    // key was wrapped with.
+    let prelogin = leak(
+        json!({ "kdfSettings": { "kdfType": 0, "iterations": 600000 }, "salt": "someone-else" }),
+    );
+    let token = leak(json!({ "access_token": "t", "Key": f["v1.protected_user_key"] }));
+    let sync = leak(json!({ "profile": { "key": f["v1.protected_user_key"] }, "ciphers": [] }));
+    let (ep, _) = fake_server(vec![
+        (200, prelogin, None),
+        (200, token, None),
+        (200, sync, None),
+    ]);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-000000000003".into(),
+    );
+    let (msg, d) = *session::diagnose(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        None,
+        &mut Scripted::default(),
+    )
+    .unwrap_err();
+    assert!(msg.contains("KDF settings or salt"), "{msg}");
+    assert_eq!(d.login_path, Some("direct"));
+    assert_eq!(d.kdf_matches_login, None);
+}
+
+#[test]
+fn empty_password_is_refused_before_any_request() {
+    let (ep, seen) = fake_server(vec![]);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-000000000004".into(),
+    );
+    assert!(
+        session::diagnose(
+            &api,
+            EMAIL,
+            &Zeroizing::new(String::new()),
+            None,
+            &mut Scripted::default()
+        )
+        .is_err()
+    );
+    assert!(
+        session::diagnose(
+            &api,
+            " ",
+            &Zeroizing::new("pw".into()),
+            None,
+            &mut Scripted::default()
+        )
+        .is_err()
+    );
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// The token answer for the sample account, with the unlock block naming
+/// `kdf` and a null salt, as bitwarden.com sends it.
+fn token_with_unlock_kdf(f: &HashMap<String, String>, kdf: serde_json::Value) -> &'static str {
+    leak(json!({
+        "access_token": "tok", "Key": f["v1.protected_user_key"],
+        "UserDecryptionOptions": { "MasterPasswordUnlock": {
+            "Kdf": kdf, "MasterKeyEncryptedUserKey": f["v1.protected_user_key"], "Salt": null,
+        }},
+    }))
+}
+
+fn sample_sync(f: &HashMap<String, String>) -> &'static str {
+    leak(json!({
+        "profile": { "key": f["v1.protected_user_key"], "privateKey": f["v1.private_key"] },
+        "ciphers": [{ "type": 1, "name": f["user_item.name"] }],
+    }))
+}
+
+#[test]
+fn given_kdf_skips_prelogin_and_is_checked_against_the_login_answer() {
+    let f = fixtures();
+    let token = token_with_unlock_kdf(
+        &f,
+        json!({ "KdfType": 0, "Iterations": 600000, "Memory": null, "Parallelism": null }),
+    );
+    let (ep, seen) = fake_server(vec![(200, token, None), (200, sample_sync(&f), None)]);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-000000000005".into(),
+    );
+    let given = Some(Kdf::Pbkdf2 {
+        iterations: 600_000,
+    });
+    let d = session::diagnose(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        given,
+        &mut Scripted::default(),
+    )
+    .unwrap();
+    assert_eq!(d.kdf_source, Some("given"));
+    // A null salt means the email, so this matches.
+    assert_eq!(d.kdf_matches_login, Some(true));
+    assert_eq!(d.report.names_ok, 1);
+    let paths: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.path.clone())
+        .collect();
+    assert_eq!(
+        paths,
+        ["/identity/connect/token", "/api/sync?excludeDomains=true"]
+    );
+}
+
+#[test]
+fn a_different_kdf_in_the_login_answer_is_reported() {
+    let f = fixtures();
+    let token = token_with_unlock_kdf(
+        &f,
+        json!({ "KdfType": 1, "Iterations": 3, "Memory": 64, "Parallelism": 4 }),
+    );
+    let (ep, _) = fake_server(vec![(200, token, None), (200, sample_sync(&f), None)]);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-000000000006".into(),
+    );
+    let given = Some(Kdf::Pbkdf2 {
+        iterations: 600_000,
+    });
+    let d = session::diagnose(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        given,
+        &mut Scripted::default(),
+    )
+    .unwrap();
+    assert_eq!(d.kdf_matches_login, Some(false));
+    assert_eq!(
+        d.login_kdf,
+        Some(Kdf::Argon2id {
+            iterations: 3,
+            memory_mib: 64,
+            parallelism: 4
+        })
+    );
+}
+
+#[test]
+fn rejected_login_after_prelogin_suggests_decoy_settings() {
+    let prelogin = r#"{"kdf":0,"kdfIterations":600000,"kdfMemory":null,"kdfParallelism":null}"#;
+    let rejected =
+        r#"{"error":"invalid_grant","error_description":"invalid_username_or_password"}"#;
+    let (ep, _) = fake_server(vec![(200, prelogin, None), (400, rejected, None)]);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-000000000007".into(),
+    );
+    let (msg, d) = *session::diagnose(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        None,
+        &mut Scripted::default(),
+    )
+    .unwrap_err();
+    assert!(
+        msg.contains("decoy KDF") && msg.contains("pbkdf2:600000") && msg.contains("--kdf"),
+        "{msg}"
+    );
+    assert_eq!(d.kdf_source, Some("prelogin"));
+
+    // With given settings there is no such hint: the settings are not in doubt.
+    let (ep, _) = fake_server(vec![(400, rejected, None)]);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-000000000008".into(),
+    );
+    let given = Some(Kdf::Pbkdf2 {
+        iterations: 600_000,
+    });
+    let (msg, _) = *session::diagnose(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        given,
+        &mut Scripted::default(),
+    )
+    .unwrap_err();
+    assert_eq!(msg, "login: invalid email or master password");
+}

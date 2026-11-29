@@ -150,3 +150,47 @@ impl MasterKey {
         key
     }
 }
+
+/// `pbkdf2:<iterations>` or `argon2id:<iterations>:<memory MiB>:<parallelism>`,
+/// the form lisette stores and accepts on the command line.
+impl std::fmt::Display for Kdf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Kdf::Pbkdf2 { iterations } => write!(f, "pbkdf2:{iterations}"),
+            Kdf::Argon2id {
+                iterations,
+                memory_mib,
+                parallelism,
+            } => {
+                write!(f, "argon2id:{iterations}:{memory_mib}:{parallelism}")
+            }
+        }
+    }
+}
+
+impl std::str::FromStr for Kdf {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let parts: Vec<&str> = s.trim().split(':').collect();
+        let n = |x: &str| {
+            x.trim()
+                .parse::<u32>()
+                .map_err(|_| format!("not a number: {x:?}"))
+        };
+        let kdf = match parts.as_slice() {
+            [name, it] if name.eq_ignore_ascii_case("pbkdf2") => Kdf::Pbkdf2 { iterations: n(it)? },
+            [name, it, mem, par] if name.eq_ignore_ascii_case("argon2id") => Kdf::Argon2id {
+                iterations: n(it)?,
+                memory_mib: n(mem)?,
+                parallelism: n(par)?,
+            },
+            _ => {
+                return Err("expected pbkdf2:<iterations> or argon2id:<iterations>:<memory MiB>:<parallelism>".into());
+            }
+        };
+        kdf.validate()
+            .map_err(|_| "KDF settings are below Bitwarden's minimums".to_owned())?;
+        Ok(kdf)
+    }
+}

@@ -1,0 +1,253 @@
+//! The login flows against a local fake server: prelogin, success, the
+//! two-step and new-device challenges, wrong passwords, 401 and redirects.
+
+mod common;
+
+use common::fake_server;
+use lisette_client::{
+    Api, ApiError, Endpoints, LISETTE_MACOS, TwoFactorAnswer, TwoFactorProvider,
+    api::TwoFactorChallenge,
+};
+use lisette_core::Kdf;
+use zeroize::Zeroizing;
+
+const DEVICE: &str = "6f1c2b9e-0000-4000-8000-000000000001";
+const HASH: &str = "c2VjcmV0LWhhc2gtdmFsdWU=";
+
+fn api(endpoints: Endpoints) -> Api {
+    Api::new(endpoints, LISETTE_MACOS, DEVICE.into())
+}
+
+const TOKEN_OK: &str = r#"{"access_token":"tok-123","token_type":"Bearer","expires_in":3600,
+  "Key":"2.AAAA|BBBB|CCCC","PrivateKey":"2.x|y|z","AccountKeys":null,
+  "UserDecryptionOptions":{"HasMasterPassword":true,"MasterPasswordUnlock":{"Salt":"user@example.com","MasterKeyEncryptedUserKey":"2.NEW|KEY|HERE"}}}"#;
+
+#[test]
+fn prelogin_reads_kdf_settings_and_server_salt() {
+    let (ep, seen) = fake_server(vec![(
+        200,
+        r#"{"kdfSettings":{"kdfType":1,"iterations":3,"memory":64,"parallelism":4},"salt":"server-salt"}"#,
+        None,
+    )]);
+    let p = api(ep).prelogin(" User@Example.com ").unwrap();
+    assert_eq!(
+        p.kdf,
+        Kdf::Argon2id {
+            iterations: 3,
+            memory_mib: 64,
+            parallelism: 4
+        }
+    );
+    assert_eq!(p.salt, "server-salt");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].path, "/identity/accounts/prelogin/password");
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(body, serde_json::json!({ "email": "user@example.com" }));
+    assert_eq!(seen[0].headers["bitwarden-client-name"], "desktop");
+    assert_eq!(seen[0].headers["device-type"], "7");
+}
+
+#[test]
+fn prelogin_falls_back_to_old_endpoint_and_email_salt() {
+    let (ep, seen) = fake_server(vec![
+        (404, "", None),
+        (200, r#"{"Kdf":0,"KdfIterations":600000}"#, None),
+    ]);
+    let p = api(ep).prelogin("User@Example.com").unwrap();
+    assert_eq!(
+        p.kdf,
+        Kdf::Pbkdf2 {
+            iterations: 600_000
+        }
+    );
+    assert_eq!(p.salt, "user@example.com");
+    assert_eq!(seen.lock().unwrap()[1].path, "/identity/accounts/prelogin");
+}
+
+#[test]
+fn password_login_sends_the_sdk_form_and_reads_keys() {
+    let (ep, seen) = fake_server(vec![(200, TOKEN_OK, None)]);
+    let t = api(ep)
+        .login_password("User@Example.com", HASH, None, None)
+        .unwrap();
+    assert_eq!(&*t.access_token, "tok-123");
+    // The newer unlock block wins over the plain Key field.
+    assert_eq!(
+        t.master_key_wrapped_user_key.as_deref(),
+        Some("2.NEW|KEY|HERE")
+    );
+    assert!(t.account_keys.is_none());
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].path, "/identity/connect/token");
+    let f = seen[0].form();
+    assert_eq!(f["grant_type"], "password");
+    assert_eq!(f["username"], "user@example.com");
+    assert_eq!(f["password"], HASH);
+    assert_eq!(f["scope"], "api offline_access");
+    assert_eq!(f["client_id"], "desktop");
+    assert_eq!(f["deviceType"], "7");
+    assert_eq!(f["deviceIdentifier"], DEVICE);
+    assert_eq!(f["deviceName"], "lisette");
+    assert!(!f.contains_key("twoFactorToken"));
+    assert_eq!(seen[0].headers["auth-email"], "dXNlckBleGFtcGxlLmNvbQ");
+}
+
+#[test]
+fn two_factor_challenge_then_retry_with_code() {
+    let (ep, seen) = fake_server(vec![
+        (
+            400,
+            r#"{"error":"invalid_grant","error_description":"Two factor required.",
+               "TwoFactorProviders":["1","0"],"TwoFactorProviders2":{"0":null,"1":{"Email":"u***@example.com"}}}"#,
+            None,
+        ),
+        (200, TOKEN_OK, None),
+    ]);
+    let api = api(ep);
+    let err = api
+        .login_password("u@example.com", HASH, None, None)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        ApiError::TwoFactorRequired(TwoFactorChallenge {
+            providers: vec![TwoFactorProvider::Authenticator, TwoFactorProvider::Email]
+        })
+    );
+    let answer = TwoFactorAnswer {
+        provider: TwoFactorProvider::Authenticator,
+        code: Zeroizing::new("123 456".into()),
+    };
+    api.login_password("u@example.com", HASH, Some(&answer), None)
+        .unwrap();
+    let f = seen.lock().unwrap()[1].form();
+    assert_eq!(f["twoFactorProvider"], "0");
+    assert_eq!(f["twoFactorToken"], "123456");
+    assert_eq!(f["twoFactorRemember"], "0");
+}
+
+#[test]
+fn wrong_two_factor_code_is_reported_as_such() {
+    let (ep, _) = fake_server(vec![(
+        400,
+        r#"{"error":"invalid_grant","error_description":"invalid_username_or_password"}"#,
+        None,
+    )]);
+    let answer = TwoFactorAnswer {
+        provider: TwoFactorProvider::Authenticator,
+        code: Zeroizing::new("000000".into()),
+    };
+    assert_eq!(
+        api(ep)
+            .login_password("u@example.com", HASH, Some(&answer), None)
+            .unwrap_err(),
+        ApiError::InvalidTwoFactorCode
+    );
+}
+
+#[test]
+fn new_device_challenge_then_retry_with_code() {
+    let (ep, seen) = fake_server(vec![
+        (
+            400,
+            r#"{"error":"device_error","error_description":"new device verification required","ErrorModel":{"Message":"new device verification required","Object":"error"}}"#,
+            None,
+        ),
+        (
+            400,
+            r#"{"error":"device_error","ErrorModel":{"Message":"invalid new device otp"}}"#,
+            None,
+        ),
+        (200, TOKEN_OK, None),
+    ]);
+    let api = api(ep);
+    assert_eq!(
+        api.login_password("u@example.com", HASH, None, None)
+            .unwrap_err(),
+        ApiError::NewDeviceVerificationRequired
+    );
+    assert_eq!(
+        api.login_password("u@example.com", HASH, None, Some("111111"))
+            .unwrap_err(),
+        ApiError::InvalidNewDeviceCode
+    );
+    api.login_password("u@example.com", HASH, None, Some(" 222 222 "))
+        .unwrap();
+    assert_eq!(seen.lock().unwrap()[2].form()["newDeviceOtp"], "222222");
+}
+
+#[test]
+fn wrong_password_and_errors_never_show_secrets() {
+    let (ep, _) = fake_server(vec![
+        (
+            400,
+            r#"{"error":"invalid_grant","error_description":"invalid_username_or_password","ErrorModel":{"Message":"Username or password is incorrect. Try again."}}"#,
+            None,
+        ),
+        (
+            401,
+            r#"{"message":"tok-123 c2VjcmV0LWhhc2gtdmFsdWU="}"#,
+            None,
+        ),
+        (
+            500,
+            r#"{"error":"server_error","detail":"c2VjcmV0LWhhc2gtdmFsdWU="}"#,
+            None,
+        ),
+    ]);
+    let api = api(ep);
+    let errors = [
+        api.login_password("u@example.com", HASH, None, None)
+            .unwrap_err(),
+        api.sync("tok-123").unwrap_err(),
+        api.sync("tok-123").unwrap_err(),
+    ];
+    assert_eq!(errors[0], ApiError::InvalidCredentials);
+    assert_eq!(errors[1], ApiError::Unauthorized);
+    assert_eq!(
+        errors[2],
+        ApiError::Status {
+            status: 500,
+            code: Some("server_error".into())
+        }
+    );
+    for e in &errors {
+        for shown in [e.to_string(), format!("{e:?}")] {
+            assert!(
+                !shown.contains(HASH) && !shown.contains("tok-123"),
+                "{shown}"
+            );
+        }
+    }
+}
+
+#[test]
+fn redirects_are_not_followed() {
+    let (ep, seen) = fake_server(vec![(
+        302,
+        "",
+        Some(("Location", "http://127.0.0.1:1/steal")),
+    )]);
+    assert_eq!(
+        api(ep)
+            .login_password("u@example.com", HASH, None, None)
+            .unwrap_err(),
+        ApiError::Redirect
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn sync_sends_the_bearer_token_and_normalizes_keys() {
+    let (ep, seen) = fake_server(vec![(
+        200,
+        r#"{"Profile":{"Key":"2.a|b|c"},"Ciphers":[{"Name":"2.x|y|z","Type":1}]}"#,
+        None,
+    )]);
+    let v = api(ep).sync("tok-123").unwrap();
+    assert_eq!(v["profile"]["key"], "2.a|b|c");
+    assert_eq!(v["ciphers"][0]["type"], 1);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].path, "/api/sync?excludeDomains=true");
+    assert_eq!(seen[0].headers["authorization"], "Bearer tok-123");
+}

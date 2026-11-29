@@ -83,7 +83,7 @@ fn reveal_copy_clear_totp_notes_and_auto_lock() {
     app.type_text("id:kdf", "pbkdf2:600000").unwrap();
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
-    wait(&mut app, "text:2 of 2 items");
+    wait(&mut app, "text:2 of 2 items · synced just now");
 
     // The favorite is first and selected; the password is hidden.
     wait(&mut app, "text:ada");
@@ -167,7 +167,7 @@ fn reveal_copy_clear_totp_notes_and_auto_lock() {
     // Auto-lock after the idle time.
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
-    wait(&mut app, "text:2 of 2 items");
+    wait(&mut app, "text:2 of 2 items · synced just now");
     std::thread::sleep(Duration::from_millis(4500));
     wait(&mut app, "text:lisette is locked");
 

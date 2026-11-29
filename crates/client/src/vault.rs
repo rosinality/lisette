@@ -86,8 +86,15 @@ pub fn unlock(
     profile: &Value,
     report: &mut Report,
 ) -> Result<Keys, Error> {
-    report.account_format = Some(account_format(profile.get("accountKeys")));
     let user = decrypt_user_key(&wrapped_user_key.parse()?, master_key)?;
+    Ok(keys_from_user_key(user, profile, report))
+}
+
+/// The account's keys from an unwrapped user key: the RSA private key and
+/// the organization keys from the sync profile. Keys that do not unwrap are
+/// left out and counted in `report`.
+pub fn keys_from_user_key(user: SymmetricKey, profile: &Value, report: &mut Report) -> Keys {
+    report.account_format = Some(account_format(profile.get("accountKeys")));
     report.user_key_format = Some(user.format());
 
     // The private key: the newer accountKeys block first, then the plain field.
@@ -127,7 +134,7 @@ pub fn unlock(
             report.orgs_unwrapped += 1;
         }
     }
-    Ok(Keys { user, orgs })
+    Keys { user, orgs }
 }
 
 /// Bitwarden's item type numbers.

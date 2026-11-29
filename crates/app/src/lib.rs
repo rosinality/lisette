@@ -21,6 +21,7 @@ use state::{Page, list_state, ui};
 #[component]
 pub fn App() -> impl IntoElement {
     state::set_root_owner(Owner::current());
+    state::load_cache();
     on_key("mod+l", |_| state::lock());
     // Waking from sleep locks: timers do not count the time asleep.
     let seen_wakes = std::cell::Cell::new(None::<u32>);
@@ -204,6 +205,17 @@ fn locked_page() -> impl IntoElement {
                     .text_lg(),
             )
             .child(
+                text(move || {
+                    ui().with(|u| u.synced_at)
+                        .map(|t| {
+                            format!("Vault synced {}. Unlocking works offline.", state::ago(t))
+                        })
+                        .unwrap_or_default()
+                })
+                .test_id("synced")
+                .text_color(move || theme().muted_foreground),
+            )
+            .child(
                 field("Master password")
                     .test_id("password")
                     .masked(true)
@@ -312,10 +324,20 @@ fn vault_page() -> impl IntoElement {
                     view()
                         .w(px(320.0))
                         .child(
-                            text(move || format!("{} of {} items", count(), state::item_count()))
-                                .text_color(move || theme().muted_foreground)
-                                .px_3()
-                                .pb_1(),
+                            text(move || {
+                                let synced = ui()
+                                    .with(|u| u.synced_at)
+                                    .map(state::ago)
+                                    .unwrap_or_default();
+                                format!(
+                                    "{} of {} items · synced {synced}",
+                                    count(),
+                                    state::item_count()
+                                )
+                            })
+                            .text_color(move || theme().muted_foreground)
+                            .px_3()
+                            .pb_1(),
                         )
                         .child(
                             virtual_list(count, move |at: Position| row(at, rows))

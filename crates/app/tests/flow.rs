@@ -73,10 +73,14 @@ fn sign_in_search_select_lock_and_unlock_locally() {
     app.type_text("id:kdf", "pbkdf2:600000").unwrap();
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
-    app.wait_for("text:2 of 2 items").unwrap();
+    app.wait_for("text:2 of 2 items · synced just now").unwrap();
     assert_eq!(seen.lock().unwrap().len(), 2, "token and sync only");
     // The confirmed KDF and the email were saved.
     assert_eq!(config.email().as_deref(), Some("test@bitwarden.com"));
+    assert!(
+        config.cache().is_some_and(|c| !c.contains("ciphers")),
+        "sealed cache written"
+    );
     assert_eq!(
         config.kdf("test", "test@bitwarden.com"),
         Some(lisette_core::Kdf::Pbkdf2 {
@@ -96,7 +100,7 @@ fn sign_in_search_select_lock_and_unlock_locally() {
 
     // Search.
     app.type_text("id:search", "234").unwrap();
-    app.wait_for("text:1 of 2 items").unwrap();
+    app.wait_for("text:1 of 2 items · synced just now").unwrap();
     assert!(!app.screen().shows("Test item"));
 
     // Lock, then a wrong password: refused locally, nothing sent.
@@ -108,7 +112,7 @@ fn sign_in_search_select_lock_and_unlock_locally() {
     app.wait_for("text:Wrong master password.").unwrap();
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
-    app.wait_for("text:2 of 2 items").unwrap();
+    app.wait_for("text:2 of 2 items · synced just now").unwrap();
     assert_eq!(seen.lock().unwrap().len(), 2, "unlocking sent nothing");
 
     // Sign out forgets the vault; the form keeps the saved email and KDF.
@@ -116,6 +120,7 @@ fn sign_in_search_select_lock_and_unlock_locally() {
     app.wait_for("text:lisette is locked").unwrap();
     app.press("role:button[Sign out]").unwrap();
     app.wait_for("text:Sign in to Bitwarden").unwrap();
+    assert_eq!(config.cache(), None, "sign-out deletes the cache");
     assert_eq!(
         app.screen().input_text("id:email").unwrap(),
         Some("test@bitwarden.com")

@@ -398,3 +398,62 @@ fn offline_unlock_after_login_needs_no_server() {
     // Only the one login and sync reached the server.
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn sealed_cache_round_trip() {
+    let f = fixtures();
+    let token = token_with_unlock_kdf(&f, json!({ "KdfType": 0, "Iterations": 600000 }));
+    let (ep, _) = fake_server(vec![(200, token, None), (200, sample_sync(&f), None)]);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-00000000000a".into(),
+    );
+    let given = Some(Kdf::Pbkdf2 {
+        iterations: 600_000,
+    });
+    let (_, offline, _) = session::open(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        given,
+        &mut Scripted::default(),
+    )
+    .unwrap();
+
+    let text = offline.to_cache("us", EMAIL);
+    // The plain parts are only what unlocking needs; the vault itself is sealed.
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["format"], 1);
+    assert_eq!(v["email"], "test@bitwarden.com");
+    assert_eq!(v["kdf"], "pbkdf2:600000");
+    assert!(v["vault"].as_str().unwrap().starts_with("2."));
+    assert!(!text.contains("ciphers") && !text.contains(&f["user_item.name"]));
+
+    let (back, server, email) = session::Offline::from_cache(&text).unwrap();
+    assert_eq!(
+        (server.as_str(), email.as_str()),
+        ("us", "test@bitwarden.com")
+    );
+    assert_eq!(back.synced_at(), offline.synced_at());
+    assert_eq!(
+        back.unlock(&Zeroizing::new("nope".into())).err(),
+        Some(lisette_client::session::UnlockError::WrongPassword)
+    );
+    let vault = back.unlock(&Zeroizing::new(PASSWORD.into())).unwrap();
+    assert_eq!(vault.entries()[0].name, "234234");
+
+    // Damaged or unknown caches are refused, not guessed at.
+    for bad in [
+        "",
+        "{",
+        r#"{"format":2}"#,
+        &text.replace("\"format\":1", "\"format\":9"),
+    ] {
+        assert!(session::Offline::from_cache(bad).is_err(), "{bad:.40}");
+    }
+    let tampered = text.replace("\"vault\":\"2.", "\"vault\":\"2.AAAA");
+    if let Ok((t, _, _)) = session::Offline::from_cache(&tampered) {
+        assert!(t.unlock(&Zeroizing::new(PASSWORD.into())).is_err());
+    }
+}

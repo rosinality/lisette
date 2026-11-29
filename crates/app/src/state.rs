@@ -97,6 +97,23 @@ pub(crate) struct Ui {
     pub version: u64,
     /// A short status line on the vault page ("Password copied ...").
     pub notice: Option<String>,
+    /// When the vault in hand was synced (Unix seconds), for "synced 3 h ago".
+    pub synced_at: Option<u64>,
+}
+
+/// "just now", "5 min ago", "3 h ago", "2 days ago".
+pub(crate) fn ago(unix: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let s = now.saturating_sub(unix);
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86_400 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86_400),
+    }
 }
 
 pub(crate) fn ui() -> Signal<Ui> {
@@ -165,6 +182,29 @@ struct Store {
 
 thread_local! {
     static STORE: RefCell<Store> = RefCell::default();
+}
+
+/// Opens on the lock page when there is a cached vault for this server:
+/// unlocking then needs only the master password, no network. A cache for
+/// another server, in an unknown format or damaged, is ignored.
+pub(crate) fn load_cache() {
+    let cfg = app_config();
+    let Some(text) = cfg.config.cache() else {
+        return;
+    };
+    let Ok((offline, server, email)) = Offline::from_cache(&text) else {
+        return;
+    };
+    if server != cfg.server {
+        return;
+    }
+    let synced_at = offline.synced_at();
+    STORE.with(|s| s.borrow_mut().offline = Some(offline));
+    draft().update(|d| d.email = email);
+    ui().update(|u| {
+        u.page = Page::Locked;
+        u.synced_at = Some(synced_at);
+    });
 }
 
 pub(crate) fn set_root_owner(owner: Owner) {
@@ -471,12 +511,19 @@ pub(crate) fn sign_in(email: String, kdf: Option<Kdf>) {
                     let _ = cfg.config.save_kdf(cfg.server, &email, k);
                 }
                 let _ = cfg.config.save_email(&email);
+                // The sealed vault, so the next start unlocks offline. A
+                // failure only costs that: the sign-in still succeeds.
+                let _ = cfg.config.save_cache(&offline.to_cache(cfg.server, &email));
                 Ok::<_, String>((vault, offline))
             })
             .await;
             STORE.with(|s| s.borrow_mut().code_tx = None);
             match result {
-                Ok(Ok((vault, offline))) => opened(vault, Some(offline)),
+                Ok(Ok((vault, offline))) => {
+                    let synced_at = offline.synced_at();
+                    ui().update(|u| u.synced_at = Some(synced_at));
+                    opened(vault, Some(offline));
+                }
                 Ok(Err(e)) => fail(Page::SignIn, e),
                 Err(_) => fail(Page::SignIn, "sign-in stopped unexpectedly".into()),
             }
@@ -569,6 +616,8 @@ pub(crate) fn sign_out() {
         let mut s = s.borrow_mut();
         s.vault = None;
         s.offline = None;
+        // Signing out forgets the cached vault too.
+        let _ = app_config().config.remove_cache();
         if let Some(t) = s.idle_task.take() {
             t.cancel();
         }

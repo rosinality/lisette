@@ -8,6 +8,8 @@
 //!   `<server> <email> <kdf>`, because bitwarden.com's prelogin answers
 //!   non-web clients with decoy settings.
 //! - `email`: the last account signed in with, to fill the sign-in form.
+//! - `vault.json`: the synced vault sealed with the user key
+//!   ([`crate::session::Offline`]); created with mode 0600.
 
 use std::path::{Path, PathBuf};
 
@@ -39,13 +41,43 @@ impl Config {
     }
 
     fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| format!("creating {}: {e}", self.dir.display()))?;
         let path = self.dir.join(name);
         // Write to a temporary file first so a crash never leaves half a file.
+        // Created readable by this user only (0600), not chmod-ed afterwards.
         let tmp = self.dir.join(format!(".{name}.tmp"));
-        std::fs::write(&tmp, text).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+        f.write_all(text.as_bytes())
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("writing {}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &path).map_err(|e| format!("writing {}: {e}", path.display()))
+    }
+
+    /// The sealed vault cache, if there is one.
+    pub fn cache(&self) -> Option<String> {
+        std::fs::read_to_string(self.dir.join("vault.json")).ok()
+    }
+
+    /// Saves the sealed vault cache.
+    pub fn save_cache(&self, text: &str) -> Result<(), String> {
+        self.write("vault.json", text)
+    }
+
+    /// Deletes the sealed vault cache.
+    pub fn remove_cache(&self) -> Result<(), String> {
+        match std::fs::remove_file(self.dir.join("vault.json")) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// This installation's device id, created on first use.
@@ -170,6 +202,24 @@ mod tests {
                 .count(),
             2
         );
+        std::fs::remove_dir_all(c.dir()).unwrap();
+    }
+
+    #[test]
+    fn cache_is_private_and_removable() {
+        use std::os::unix::fs::PermissionsExt;
+        let c = temp();
+        assert_eq!(c.cache(), None);
+        c.save_cache("{}").unwrap();
+        assert_eq!(c.cache().as_deref(), Some("{}"));
+        let mode = std::fs::metadata(c.dir().join("vault.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        c.remove_cache().unwrap();
+        c.remove_cache().unwrap();
+        assert_eq!(c.cache(), None);
         std::fs::remove_dir_all(c.dir()).unwrap();
     }
 

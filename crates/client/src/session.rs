@@ -8,7 +8,9 @@
 //! findings/bitwarden-prelogin-needs-web-origin.md). Settings the person
 //! gives are also safer: a hostile server cannot weaken them.
 
-use lisette_core::{Error as CryptoError, Kdf, MasterKey, kdf::normalize_email};
+use lisette_core::{
+    EncString, Error as CryptoError, Kdf, MasterKey, SymmetricKey, kdf::normalize_email,
+};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -95,14 +97,27 @@ pub fn open(
     Ok((Vault::open(&sync, keys), offline, d))
 }
 
-/// What a locked app keeps to unlock again without contacting the server:
-/// the encrypted sync, the wrapped user key, and the KDF settings and salt.
-/// None of it is secret without the master password.
+/// What a locked app keeps, in memory and in the cache file, to unlock again
+/// without contacting the server: the synced vault **encrypted with the
+/// user key** (so even its unencrypted metadata, such as item ids, folder
+/// names and organization names, is unreadable), and in the clear only what
+/// unlocking needs: the wrapped user key, the KDF settings and the salt.
 pub struct Offline {
-    sync: serde_json::Value,
+    vault: EncString,
     wrapped_user_key: String,
     kdf: Kdf,
     salt: String,
+    synced_at: u64,
+}
+
+/// The cache file's format version.
+const CACHE_FORMAT: u64 = 1;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Why a local unlock failed.
@@ -117,14 +132,22 @@ pub enum UnlockError {
 }
 
 impl Offline {
-    /// Builds it from parts (tests, and later a disk cache).
-    pub fn new(sync: serde_json::Value, wrapped_user_key: String, kdf: Kdf, salt: String) -> Self {
-        Self {
-            sync,
+    /// Seals a sync with the user key it was unlocked with.
+    pub fn seal(
+        sync: &serde_json::Value,
+        user_key: &SymmetricKey,
+        wrapped_user_key: String,
+        kdf: Kdf,
+        salt: String,
+    ) -> Result<Self, CryptoError> {
+        let json = Zeroizing::new(serde_json::to_vec(sync).map_err(|_| CryptoError::InvalidKey)?);
+        Ok(Self {
+            vault: EncString::encrypt(&json, user_key)?,
             wrapped_user_key,
             kdf,
             salt,
-        }
+            synced_at: unix_now(),
+        })
     }
 
     /// The KDF settings it unlocks with.
@@ -132,26 +155,84 @@ impl Offline {
         self.kdf
     }
 
+    /// When the sealed vault was synced (Unix seconds).
+    pub fn synced_at(&self) -> u64 {
+        self.synced_at
+    }
+
+    /// The cache file's contents, for the account `email` on `server`.
+    pub fn to_cache(&self, server: &str, email: &str) -> String {
+        serde_json::json!({
+            "format": CACHE_FORMAT,
+            "server": server,
+            "email": normalize_email(email),
+            "kdf": self.kdf.to_string(),
+            "salt": self.salt,
+            "wrappedUserKey": self.wrapped_user_key,
+            "syncedAt": self.synced_at,
+            "vault": self.vault.to_string(),
+        })
+        .to_string()
+    }
+
+    /// Reads a cache file: the sealed vault and the account it is for
+    /// (server, email). Anything unexpected is an error, never a guess.
+    pub fn from_cache(text: &str) -> Result<(Self, String, String), String> {
+        let v: serde_json::Value =
+            serde_json::from_str(text).map_err(|_| "the cache is not JSON")?;
+        if v.get("format").and_then(|f| f.as_u64()) != Some(CACHE_FORMAT) {
+            return Err("the cache is in an unknown format".into());
+        }
+        let field = |k: &str| {
+            v.get(k)
+                .and_then(|x| x.as_str())
+                .ok_or_else(|| format!("the cache has no {k}"))
+        };
+        let kdf: Kdf = field("kdf")?.parse()?;
+        let vault: EncString = field("vault")?
+            .parse()
+            .map_err(|_| "the cache's vault is unreadable")?;
+        let offline = Self {
+            vault,
+            wrapped_user_key: field("wrappedUserKey")?.to_owned(),
+            kdf,
+            salt: field("salt")?.to_owned(),
+            synced_at: v.get("syncedAt").and_then(|x| x.as_u64()).unwrap_or(0),
+        };
+        Ok((
+            offline,
+            field("server")?.to_owned(),
+            field("email")?.to_owned(),
+        ))
+    }
+
     /// Unlocks with the master password alone: derives the master key and
     /// unwraps the keys locally. Sends nothing anywhere.
     pub fn unlock(&self, password: &Zeroizing<String>) -> Result<Vault, UnlockError> {
         let master_key = MasterKey::derive(password.as_bytes(), &self.salt, &self.kdf)
             .map_err(|e| UnlockError::Other(e.to_string()))?;
-        let profile = self
-            .sync
+        let wrapped: EncString = self
+            .wrapped_user_key
+            .parse()
+            .map_err(|e: CryptoError| UnlockError::Other(e.to_string()))?;
+        let user =
+            lisette_core::unlock::decrypt_user_key(&wrapped, &master_key).map_err(|e| match e {
+                CryptoError::InvalidMac => UnlockError::WrongPassword,
+                e => UnlockError::Other(e.to_string()),
+            })?;
+        // The user key is right, so the sealed vault must open with it.
+        let json = self
+            .vault
+            .decrypt(&user)
+            .map_err(|e| UnlockError::Other(format!("the cached vault does not open: {e}")))?;
+        let sync: serde_json::Value = serde_json::from_slice(&json)
+            .map_err(|_| UnlockError::Other("the cached vault is damaged".into()))?;
+        drop(json);
+        let profile = sync
             .get("profile")
             .ok_or_else(|| UnlockError::Other("no profile".into()))?;
-        let keys = vault::unlock(
-            &master_key,
-            &self.wrapped_user_key,
-            profile,
-            &mut Report::default(),
-        )
-        .map_err(|e| match e {
-            CryptoError::InvalidMac => UnlockError::WrongPassword,
-            e => UnlockError::Other(e.to_string()),
-        })?;
-        Ok(Vault::open(&self.sync, keys))
+        let keys = vault::keys_from_user_key(user, profile, &mut Report::default());
+        Ok(Vault::open(&sync, keys))
     }
 }
 
@@ -319,6 +400,7 @@ fn login_and_sync(
         }
         Err(e) => return Err(fail(format!("unlocking the user key: {e}"), &d)),
     };
-    let offline = Offline::new(sync.clone(), wrapped.to_owned(), kdf, salt);
+    let offline = Offline::seal(&sync, &keys.user, wrapped.to_owned(), kdf, salt)
+        .map_err(|e| fail(format!("sealing the vault: {e}"), &d))?;
     Ok((d, sync, keys, offline))
 }

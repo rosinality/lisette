@@ -4,6 +4,7 @@
 //! a runtime would only add code.
 
 pub mod api;
+pub mod config;
 pub mod items;
 mod json;
 pub mod session;

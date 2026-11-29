@@ -76,25 +76,87 @@ pub fn diagnose(
     kdf: Option<Kdf>,
     prompts: &mut dyn Prompts,
 ) -> Result<Diagnosis, Box<(String, Diagnosis)>> {
-    let (mut d, sync, keys) = login_and_sync(api, email, password, kdf, prompts)?;
+    let (mut d, sync, keys, _) = login_and_sync(api, email, password, kdf, prompts)?;
     vault::check_items(&sync, &keys, &mut d.report);
     Ok(d)
 }
 
 /// Logs in and syncs like [`diagnose`], and returns the unlocked vault for
-/// the app, with the facts about the login (to save confirmed KDF settings).
+/// the app, what it takes to unlock again without the server, and the
+/// facts about the login (to save confirmed KDF settings).
 pub fn open(
     api: &Api,
     email: &str,
     password: &Zeroizing<String>,
     kdf: Option<Kdf>,
     prompts: &mut dyn Prompts,
-) -> Result<(Vault, Diagnosis), Box<(String, Diagnosis)>> {
-    let (d, sync, keys) = login_and_sync(api, email, password, kdf, prompts)?;
-    Ok((Vault::open(&sync, keys), d))
+) -> Result<(Vault, Offline, Diagnosis), Box<(String, Diagnosis)>> {
+    let (d, sync, keys, offline) = login_and_sync(api, email, password, kdf, prompts)?;
+    Ok((Vault::open(&sync, keys), offline, d))
 }
 
-type LoginResult = Result<(Diagnosis, serde_json::Value, vault::Keys), Box<(String, Diagnosis)>>;
+/// What a locked app keeps to unlock again without contacting the server:
+/// the encrypted sync, the wrapped user key, and the KDF settings and salt.
+/// None of it is secret without the master password.
+pub struct Offline {
+    sync: serde_json::Value,
+    wrapped_user_key: String,
+    kdf: Kdf,
+    salt: String,
+}
+
+/// Why a local unlock failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UnlockError {
+    /// The master password is wrong (the user key's MAC did not verify).
+    #[error("wrong master password")]
+    WrongPassword,
+    /// Anything else.
+    #[error("unlock failed: {0}")]
+    Other(String),
+}
+
+impl Offline {
+    /// Builds it from parts (tests, and later a disk cache).
+    pub fn new(sync: serde_json::Value, wrapped_user_key: String, kdf: Kdf, salt: String) -> Self {
+        Self {
+            sync,
+            wrapped_user_key,
+            kdf,
+            salt,
+        }
+    }
+
+    /// The KDF settings it unlocks with.
+    pub fn kdf(&self) -> Kdf {
+        self.kdf
+    }
+
+    /// Unlocks with the master password alone: derives the master key and
+    /// unwraps the keys locally. Sends nothing anywhere.
+    pub fn unlock(&self, password: &Zeroizing<String>) -> Result<Vault, UnlockError> {
+        let master_key = MasterKey::derive(password.as_bytes(), &self.salt, &self.kdf)
+            .map_err(|e| UnlockError::Other(e.to_string()))?;
+        let profile = self
+            .sync
+            .get("profile")
+            .ok_or_else(|| UnlockError::Other("no profile".into()))?;
+        let keys = vault::unlock(
+            &master_key,
+            &self.wrapped_user_key,
+            profile,
+            &mut Report::default(),
+        )
+        .map_err(|e| match e {
+            CryptoError::InvalidMac => UnlockError::WrongPassword,
+            e => UnlockError::Other(e.to_string()),
+        })?;
+        Ok(Vault::open(&self.sync, keys))
+    }
+}
+
+type LoginResult =
+    Result<(Diagnosis, serde_json::Value, vault::Keys, Offline), Box<(String, Diagnosis)>>;
 
 fn login_and_sync(
     api: &Api,
@@ -257,5 +319,6 @@ fn login_and_sync(
         }
         Err(e) => return Err(fail(format!("unlocking the user key: {e}"), &d)),
     };
-    Ok((d, sync, keys))
+    let offline = Offline::new(sync.clone(), wrapped.to_owned(), kdf, salt);
+    Ok((d, sync, keys, offline))
 }

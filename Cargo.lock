@@ -1391,6 +1391,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "lisette-app"
+version = "0.1.0"
+dependencies = [
+ "lisette-client",
+ "lisette-core",
+ "nsh-base",
+ "nsh-core",
+ "nsh-engine",
+ "nsh-platform-macos",
+ "nsh-testing",
+ "serde_json",
+ "tiny_http",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "lisette-cli"
 version = "0.1.0"
 dependencies = [

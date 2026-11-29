@@ -1,0 +1,184 @@
+//! lisette's small settings files, in one directory
+//! (`~/Library/Application Support/lisette` for the app and CLI). None of
+//! them is secret:
+//!
+//! - `device-id`: a random id, so the server recognises this installation
+//!   and does not ask to verify it again.
+//! - `kdf`: confirmed KDF settings per account, one line
+//!   `<server> <email> <kdf>`, because bitwarden.com's prelogin answers
+//!   non-web clients with decoy settings.
+//! - `email`: the last account signed in with, to fill the sign-in form.
+
+use std::path::{Path, PathBuf};
+
+use lisette_core::{Kdf, kdf::normalize_email};
+
+/// The settings directory.
+#[derive(Debug, Clone)]
+pub struct Config {
+    dir: PathBuf,
+}
+
+impl Config {
+    /// Settings in `dir`.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    /// `~/Library/Application Support/lisette`.
+    pub fn default_dir() -> Result<Self, String> {
+        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        Ok(Self::new(
+            PathBuf::from(home).join("Library/Application Support/lisette"),
+        ))
+    }
+
+    /// The directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("creating {}: {e}", self.dir.display()))?;
+        let path = self.dir.join(name);
+        // Write to a temporary file first so a crash never leaves half a file.
+        let tmp = self.dir.join(format!(".{name}.tmp"));
+        std::fs::write(&tmp, text).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("writing {}: {e}", path.display()))
+    }
+
+    /// This installation's device id, created on first use.
+    pub fn device_id(&self) -> Result<String, String> {
+        if let Ok(id) = std::fs::read_to_string(self.dir.join("device-id")) {
+            let id = id.trim();
+            if id.len() == 36 {
+                return Ok(id.to_owned());
+            }
+        }
+        let id = crate::new_device_id();
+        self.write("device-id", &id)?;
+        Ok(id)
+    }
+
+    /// Saved KDF settings for an account on a server.
+    pub fn kdf(&self, server: &str, email: &str) -> Option<Kdf> {
+        let email = normalize_email(email);
+        let text = std::fs::read_to_string(self.dir.join("kdf")).ok()?;
+        text.lines().find_map(|l| {
+            let mut f = l.split_whitespace();
+            if f.next()? == server && f.next()? == email {
+                f.next()?.parse().ok()
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Saves confirmed KDF settings, replacing earlier ones for the account.
+    pub fn save_kdf(&self, server: &str, email: &str, kdf: Kdf) -> Result<(), String> {
+        let email = normalize_email(email);
+        let old = std::fs::read_to_string(self.dir.join("kdf")).unwrap_or_default();
+        let mut lines: Vec<String> = old
+            .lines()
+            .filter(|l| {
+                let mut f = l.split_whitespace();
+                !(f.next() == Some(server) && f.next() == Some(email.as_str()))
+            })
+            .map(str::to_owned)
+            .collect();
+        lines.push(format!("{server} {email} {kdf}"));
+        self.write("kdf", &(lines.join("\n") + "\n"))
+    }
+
+    /// The last email signed in with.
+    pub fn email(&self) -> Option<String> {
+        let e = std::fs::read_to_string(self.dir.join("email")).ok()?;
+        let e = e.trim();
+        (!e.is_empty()).then(|| e.to_owned())
+    }
+
+    /// Remembers the email signed in with.
+    pub fn save_email(&self, email: &str) -> Result<(), String> {
+        self.write("email", &normalize_email(email))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp() -> Config {
+        let dir =
+            std::env::temp_dir().join(format!("lisette-config-test-{}", crate::new_device_id()));
+        Config::new(dir)
+    }
+
+    #[test]
+    fn device_id_is_stable() {
+        let c = temp();
+        let a = c.device_id().unwrap();
+        assert_eq!(a.len(), 36);
+        assert_eq!(c.device_id().unwrap(), a);
+        std::fs::remove_dir_all(c.dir()).unwrap();
+    }
+
+    #[test]
+    fn kdf_per_account_and_server() {
+        let c = temp();
+        assert_eq!(c.kdf("us", "a@example.com"), None);
+        let argon = Kdf::Argon2id {
+            iterations: 3,
+            memory_mib: 64,
+            parallelism: 4,
+        };
+        c.save_kdf("us", "A@Example.com", argon).unwrap();
+        c.save_kdf(
+            "eu",
+            "a@example.com",
+            Kdf::Pbkdf2 {
+                iterations: 600_000,
+            },
+        )
+        .unwrap();
+        assert_eq!(c.kdf("us", " a@example.com"), Some(argon));
+        assert_eq!(
+            c.kdf("eu", "a@example.com"),
+            Some(Kdf::Pbkdf2 {
+                iterations: 600_000
+            })
+        );
+        // Saving again replaces, not duplicates.
+        c.save_kdf(
+            "us",
+            "a@example.com",
+            Kdf::Pbkdf2 {
+                iterations: 700_000,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            c.kdf("us", "a@example.com"),
+            Some(Kdf::Pbkdf2 {
+                iterations: 700_000
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(c.dir().join("kdf"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        std::fs::remove_dir_all(c.dir()).unwrap();
+    }
+
+    #[test]
+    fn email_round_trip() {
+        let c = temp();
+        assert_eq!(c.email(), None);
+        c.save_email(" Ada@Example.com ").unwrap();
+        assert_eq!(c.email().as_deref(), Some("ada@example.com"));
+        std::fs::remove_dir_all(c.dir()).unwrap();
+    }
+}

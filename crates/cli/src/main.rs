@@ -8,12 +8,12 @@
 
 use std::{
     io::{self, BufRead, Write},
-    path::PathBuf,
     process::ExitCode,
 };
 
 use lisette_client::{
     Api, Endpoints, LISETTE_MACOS, TwoFactorProvider,
+    config::Config,
     session::{self, Diagnosis, Prompts},
     vault::AccountFormat,
 };
@@ -72,62 +72,12 @@ fn endpoints(server: &str) -> Result<(Endpoints, &'static str), String> {
     })
 }
 
-/// lisette's own directory: `~/Library/Application Support/lisette`.
-fn app_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    Ok(PathBuf::from(home).join("Library/Application Support/lisette"))
+fn config() -> Result<Config, String> {
+    Config::default_dir()
 }
 
-/// Saved KDF settings, one line per account: `<server> <email> <kdf>`.
-/// Not secret: they only say how the key is derived.
-fn kdf_file() -> Result<PathBuf, String> {
-    Ok(app_dir()?.join("kdf"))
-}
-
-fn saved_kdf(server: &str, email: &str) -> Option<lisette_core::Kdf> {
-    let email = lisette_core::kdf::normalize_email(email);
-    let text = std::fs::read_to_string(kdf_file().ok()?).ok()?;
-    text.lines().find_map(|l| {
-        let mut f = l.split_whitespace();
-        (f.next()? == server && f.next()? == email).then(|| f.next()?.parse().ok())?
-    })
-}
-
-fn save_kdf(server: &str, email: &str, kdf: lisette_core::Kdf) -> Result<(), String> {
-    let email = lisette_core::kdf::normalize_email(email);
-    let path = kdf_file()?;
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut lines: Vec<String> = old
-        .lines()
-        .filter(|l| {
-            let mut f = l.split_whitespace();
-            !(f.next() == Some(server) && f.next() == Some(email.as_str()))
-        })
-        .map(str::to_owned)
-        .collect();
-    lines.push(format!("{server} {email} {kdf}"));
-    std::fs::create_dir_all(app_dir()?).map_err(|e| e.to_string())?;
-    std::fs::write(&path, lines.join("\n") + "\n")
-        .map_err(|e| format!("writing {}: {e}", path.display()))
-}
-
-/// A stable identifier for this installation, so the server recognises the
-/// device on the next run and does not ask for verification again. It is
-/// random and not secret.
 fn device_id() -> Result<String, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    let dir = PathBuf::from(home).join("Library/Application Support/lisette");
-    let path = dir.join("device-id");
-    if let Ok(id) = std::fs::read_to_string(&path) {
-        let id = id.trim().to_owned();
-        if id.len() == 36 {
-            return Ok(id);
-        }
-    }
-    let id = lisette_client::new_device_id();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-    std::fs::write(&path, &id).map_err(|e| format!("writing {}: {e}", path.display()))?;
-    Ok(id)
+    config()?.device_id()
 }
 
 fn prompt_line(label: &str) -> Result<String, String> {
@@ -181,7 +131,7 @@ fn run(server: &str, email: Option<String>, kdf: Option<lisette_core::Kdf>) -> R
 
     // KDF settings: the option, then the ones saved after an earlier
     // login, then the server's prelogin.
-    let saved = saved_kdf(server, &email);
+    let saved = config()?.kdf(server, &email);
     let (kdf, origin) = match (kdf, saved) {
         (Some(k), _) => (Some(k), "--kdf"),
         (None, Some(k)) => (Some(k), "saved"),
@@ -200,7 +150,8 @@ fn run(server: &str, email: Option<String>, kdf: Option<lisette_core::Kdf>) -> R
         Ok(d) => {
             print_diagnosis(&d);
             match (d.kdf_matches_login, d.login_kdf) {
-                (Some(true), Some(k)) => match save_kdf(server, &email, k) {
+                (Some(true), Some(k)) => match config().and_then(|c| c.save_kdf(server, &email, k))
+                {
                     Ok(()) => println!("KDF settings saved for next time"),
                     Err(e) => eprintln!("warning: could not save the KDF settings: {e}"),
                 },

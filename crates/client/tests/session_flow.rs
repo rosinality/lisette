@@ -363,3 +363,38 @@ fn rejected_login_after_prelogin_suggests_decoy_settings() {
     .unwrap_err();
     assert_eq!(msg, "login: invalid email or master password");
 }
+
+#[test]
+fn offline_unlock_after_login_needs_no_server() {
+    let f = fixtures();
+    let token = token_with_unlock_kdf(&f, json!({ "KdfType": 0, "Iterations": 600000 }));
+    let (ep, seen) = fake_server(vec![(200, token, None), (200, sample_sync(&f), None)]);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-000000000009".into(),
+    );
+    let given = Some(Kdf::Pbkdf2 {
+        iterations: 600_000,
+    });
+    let (vault, offline, _) = session::open(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        given,
+        &mut Scripted::default(),
+    )
+    .unwrap();
+    assert_eq!(vault.entries()[0].name, "234234");
+    drop(vault); // Locking drops the keys.
+
+    // A wrong password is caught locally; the right one unlocks.
+    assert_eq!(
+        offline.unlock(&Zeroizing::new("wrong".into())).err(),
+        Some(lisette_client::session::UnlockError::WrongPassword)
+    );
+    let again = offline.unlock(&Zeroizing::new(PASSWORD.into())).unwrap();
+    assert_eq!(again.entries()[0].name, "234234");
+    // Only the one login and sync reached the server.
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}

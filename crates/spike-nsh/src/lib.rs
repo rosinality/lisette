@@ -1,6 +1,8 @@
 //! Spike: an nsh window with a masked master-password field that "unlocks"
 //! into a searchable, virtualized list of fake vault items. No real secrets.
 
+pub mod api_check;
+
 use nsh_base::{input, theme};
 use nsh_core::{
     element::{Position, desktop::window as app_window},

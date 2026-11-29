@@ -1,0 +1,360 @@
+//! The lisette desktop app.
+//!
+//! Pages: sign in (email, master password, KDF settings), a code prompt for
+//! two-step or new-device checks, the vault (search, list, details), and the
+//! lock page, which unlocks again without the server.
+
+mod state;
+
+use lisette_core::Kdf;
+use nsh_base::{button, input, theme};
+use nsh_core::{
+    element::{KeyOptions, Position, desktop::window},
+    keymap::When,
+    prelude::*,
+};
+pub use state::{AppConfig, configure};
+use state::{Page, list_state, ui};
+
+/// The app's root.
+#[component]
+pub fn App() -> impl IntoElement {
+    state::set_root_owner(Owner::current());
+    on_key("mod+l", |_| state::lock());
+    let page = computed(move || ui().with(|u| u.page));
+    window().id("main").title("lisette").content(move || {
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(dynamic(move || match page.get() {
+                Page::SignIn => sign_in_page().into_element(),
+                Page::Working => working_page().into_element(),
+                Page::Code => code_page().into_element(),
+                Page::Locked => locked_page().into_element(),
+                Page::Vault => vault_page().into_element(),
+            }))
+    })
+}
+
+fn field(placeholder: &str) -> nsh_core::element::Input {
+    input()
+        .placeholder(placeholder.to_owned())
+        .px_3()
+        .py_2()
+        .border_1()
+        .border_color(move || theme().input)
+        .rounded(move || theme().radius)
+        .text_color(move || theme().foreground)
+}
+
+fn primary_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .on_press(on_press)
+        .px_4()
+        .py_2()
+        .rounded(move || theme().radius)
+        .bg(move || theme().primary)
+        .active(|s| s.opacity(0.6))
+        .child(text(label).text_color(move || theme().primary_foreground))
+}
+
+fn plain_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .on_press(on_press)
+        .px_4()
+        .py_2()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().input)
+        .active(|s| s.opacity(0.6))
+        .child(text(label).text_color(move || theme().foreground))
+}
+
+fn muted(content: impl Into<String>) -> impl IntoElement {
+    text(content.into()).text_color(move || theme().muted_foreground)
+}
+
+fn error_line() -> impl IntoElement {
+    when(
+        move || ui().with(|u| u.error.is_some()),
+        || {
+            text(move || ui().with(|u| u.error.clone().unwrap_or_default()))
+                .test_id("error")
+                .text_color(move || theme().destructive)
+        },
+    )
+}
+
+fn centered(content: impl IntoElement) -> impl IntoElement {
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p_6()
+        .child(view().w(px(360.0)).gap_3().child(content))
+}
+
+fn sign_in_page() -> impl IntoElement {
+    let draft = state::draft();
+    let submit = move || {
+        let (email, text) = draft.with_untracked(|d| (d.email.clone(), d.kdf.clone()));
+        let parsed = if text.trim().is_empty() {
+            None
+        } else {
+            match text.parse::<Kdf>() {
+                Ok(k) => Some(k),
+                Err(e) => {
+                    ui().update(|u| u.error = Some(format!("KDF settings: {e}")));
+                    return;
+                }
+            }
+        };
+        state::sign_in(email, parsed);
+    };
+    centered(
+        view()
+            .gap_3()
+            .child(
+                text("Sign in to Bitwarden")
+                    .text_color(move || theme().foreground)
+                    .text_lg(),
+            )
+            .child(
+                field("Email")
+                    .test_id("email")
+                    .value(move || draft.with(|d| d.email.clone()))
+                    .on_change(move |s: &str| draft.update(|d| d.email = s.to_owned())),
+            )
+            .child(
+                field("Master password")
+                    .test_id("password")
+                    .masked(true)
+                    .auto_focus(true)
+                    .on_change(|s: &str| state::set_password(s))
+                    .on_submit(move |_: &str| submit()),
+            )
+            .child(
+                field("KDF, e.g. argon2id:3:64:4")
+                    .test_id("kdf")
+                    .value(move || draft.with(|d| d.kdf.clone()))
+                    .on_change(move |s: &str| draft.update(|d| d.kdf = s.to_owned())),
+            )
+            .child(muted(
+                "From the web vault: Settings → Security → Keys. bitwarden.com hides an account's \
+                 real settings from apps other than its website, so lisette asks for them once.",
+            ))
+            .child(primary_button("Sign in", submit))
+            .child(error_line()),
+    )
+}
+
+fn working_page() -> impl IntoElement {
+    centered(
+        text(move || ui().with(|u| u.message.clone())).text_color(move || theme().muted_foreground),
+    )
+}
+
+fn code_page() -> impl IntoElement {
+    centered(
+        view()
+            .gap_3()
+            .child(
+                text(move || ui().with(|u| u.message.clone()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                field("Code")
+                    .test_id("code")
+                    .auto_focus(true)
+                    .on_change(|s: &str| state::set_code(s))
+                    .on_submit(|_: &str| state::submit_code()),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(primary_button("Continue", state::submit_code))
+                    .child(plain_button("Cancel", state::cancel_sign_in)),
+            ),
+    )
+}
+
+fn locked_page() -> impl IntoElement {
+    centered(
+        view()
+            .gap_3()
+            .child(
+                text("lisette is locked")
+                    .text_color(move || theme().foreground)
+                    .text_lg(),
+            )
+            .child(
+                field("Master password")
+                    .test_id("password")
+                    .masked(true)
+                    .auto_focus(true)
+                    .on_change(|s: &str| state::set_password(s))
+                    .on_submit(|_: &str| state::unlock()),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(primary_button("Unlock", state::unlock))
+                    .child(plain_button("Sign out", state::sign_out)),
+            )
+            .child(error_line()),
+    )
+}
+
+fn vault_page() -> impl IntoElement {
+    let rows = computed(move || {
+        ui().with(|u| u.version);
+        let q = list_state().with(|l| l.query.clone());
+        state::search(&q)
+    });
+    let count = move || rows.with(|r| r.len());
+    let always = || KeyOptions {
+        when: When::Always,
+        repeat: true,
+        ..Default::default()
+    };
+    on_key_with("down", always(), move |_| {
+        let n = count();
+        list_state().update(|l| l.selected = (l.selected + 1).min(n.saturating_sub(1)));
+    });
+    on_key_with("up", always(), move |_| {
+        list_state().update(|l| l.selected = l.selected.saturating_sub(1))
+    });
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Always,
+            ..Default::default()
+        },
+        move |_| {
+            list_state().set(ListState::default());
+        },
+    );
+    let selected = computed(move || {
+        let i = list_state().with(|l| l.selected);
+        rows.with(|r| r.get(i).cloned())
+    });
+
+    view()
+        .flex_1()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .p_3()
+                .child(
+                    field("Search")
+                        .test_id("search")
+                        .auto_focus(true)
+                        .flex_1()
+                        .value(move || list_state().with(|l| l.query.clone()))
+                        .on_change(move |s: &str| {
+                            list_state().set(ListState {
+                                query: s.to_owned(),
+                                selected: 0,
+                            });
+                        }),
+                )
+                .child(plain_button("Lock", state::lock)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .flex_row()
+                .child(
+                    view()
+                        .w(px(320.0))
+                        .child(
+                            text(move || format!("{} of {} items", count(), state::item_count()))
+                                .text_color(move || theme().muted_foreground)
+                                .px_3()
+                                .pb_1(),
+                        )
+                        .child(
+                            virtual_list(count, move |at: Position| row(at, rows))
+                                .keys(move || {
+                                    rows.with(|r| {
+                                        r.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+                                    })
+                                })
+                                .estimated_item_size(px(48.0))
+                                .flex_1(),
+                        ),
+                )
+                .child(detail(selected)),
+        )
+}
+
+use state::ListState;
+
+fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl IntoElement {
+    let entry = computed(move || rows.with(|r| r.get(at.index()).cloned()));
+    let is_selected = move || list_state().with(|l| l.selected) == at.index();
+    button()
+        .on_press(move || list_state().update(|l| l.selected = at.index()))
+        .px_3()
+        .py_2()
+        .bg(move || {
+            if is_selected() {
+                theme().muted
+            } else {
+                theme().background
+            }
+        })
+        .child(
+            text(move || entry.with(|e| e.as_ref().map(|e| e.name.clone()).unwrap_or_default()))
+                .text_color(move || theme().foreground)
+                .truncate(),
+        )
+        .child(
+            text(move || {
+                entry.with(|e| {
+                    e.as_ref()
+                        .map(|e| {
+                            e.username
+                                .clone()
+                                .or_else(|| e.host.clone())
+                                .unwrap_or_else(|| e.kind.label().to_owned())
+                        })
+                        .unwrap_or_default()
+                })
+            })
+            .text_color(move || theme().muted_foreground)
+            .truncate(),
+        )
+}
+
+fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElement {
+    let get = move |f: fn(&lisette_client::items::Entry) -> Option<String>| {
+        move || selected.with(|e| e.as_ref().and_then(f).unwrap_or_default())
+    };
+    view()
+        .flex_1()
+        .p_4()
+        .gap_2()
+        .border_l_1()
+        .border_color(move || theme().input)
+        .child(
+            text(get(|e| Some(e.name.clone())))
+                .test_id("detail-name")
+                .text_color(move || theme().foreground)
+                .text_lg(),
+        )
+        .child(
+            text(get(|e| Some(e.kind.label().to_owned())))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text(get(|e| e.username.clone()))
+                .test_id("detail-username")
+                .text_color(move || theme().foreground),
+        )
+        .child(text(get(|e| e.host.clone())).text_color(move || theme().muted_foreground))
+}

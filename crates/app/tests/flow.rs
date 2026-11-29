@@ -60,11 +60,10 @@ fn sign_in_search_select_lock_and_unlock_locally() {
         lisette_client::new_device_id()
     ));
     let config = Config::new(&dir);
-    configure(AppConfig {
-        endpoints,
-        server: "test",
-        config: config.clone(),
-    });
+    let mut app_config = AppConfig::new(endpoints, "test", config.clone());
+    // Never the real pasteboard in tests.
+    app_config.clipboard = lisette_app::clipboard::Clipboard::memory();
+    configure(app_config);
 
     let mut app = Headless::start(EngineConfig::new(Root::of::<App>())).unwrap();
     app.wait_for("text:Sign in to Bitwarden").unwrap();

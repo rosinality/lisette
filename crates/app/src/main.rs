@@ -12,11 +12,7 @@ fn main() -> impl std::process::Termination {
             std::process::exit(1);
         }
     };
-    configure(AppConfig {
-        endpoints: Endpoints::bitwarden_us(),
-        server: "us",
-        config,
-    });
+    configure(AppConfig::new(Endpoints::bitwarden_us(), "us", config));
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<App>()),
         platform::AppOptions {

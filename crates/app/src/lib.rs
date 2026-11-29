@@ -4,6 +4,7 @@
 //! two-step or new-device checks, the vault (search, list, details), and the
 //! lock page, which unlocks again without the server.
 
+pub mod clipboard;
 mod state;
 
 use lisette_core::Kdf;
@@ -21,19 +22,33 @@ use state::{Page, list_state, ui};
 pub fn App() -> impl IntoElement {
     state::set_root_owner(Owner::current());
     on_key("mod+l", |_| state::lock());
+    // Waking from sleep locks: timers do not count the time asleep.
+    let seen_wakes = std::cell::Cell::new(None::<u32>);
+    effect(move || {
+        let wakes = wake_count();
+        match seen_wakes.get() {
+            Some(before) if before != wakes => state::lock(),
+            _ => {}
+        }
+        seen_wakes.set(Some(wakes));
+    });
     let page = computed(move || ui().with(|u| u.page));
-    window().id("main").title("lisette").content(move || {
-        view()
-            .flex_1()
-            .bg(move || theme().background)
-            .child(dynamic(move || match page.get() {
-                Page::SignIn => sign_in_page().into_element(),
-                Page::Working => working_page().into_element(),
-                Page::Code => code_page().into_element(),
-                Page::Locked => locked_page().into_element(),
-                Page::Vault => vault_page().into_element(),
-            }))
-    })
+    window()
+        .id("main")
+        .title("lisette")
+        .default_size(size(px(900.0), px(600.0)))
+        .content(move || {
+            view()
+                .flex_1()
+                .bg(move || theme().background)
+                .child(dynamic(move || match page.get() {
+                    Page::SignIn => sign_in_page().into_element(),
+                    Page::Working => working_page().into_element(),
+                    Page::Code => code_page().into_element(),
+                    Page::Locked => locked_page().into_element(),
+                    Page::Vault => vault_page().into_element(),
+                }))
+        })
 }
 
 fn field(placeholder: &str) -> nsh_core::element::Input {
@@ -240,9 +255,27 @@ fn vault_page() -> impl IntoElement {
         let i = list_state().with(|l| l.selected);
         rows.with(|r| r.get(i).cloned())
     });
+    let selected_id = move || selected.with_untracked(|e| e.as_ref().map(|e| e.id.clone()));
+    let copy_key = |key: &str, field: Field| {
+        let opts = KeyOptions {
+            when: When::Always,
+            ..Default::default()
+        };
+        on_key_with(key, opts, move |_| {
+            if let Some(id) = selected_id() {
+                state::copy(field, &id);
+            }
+        });
+    };
+    copy_key("enter", Field::Password);
+    copy_key("mod+u", Field::Username);
+    copy_key("mod+t", Field::Totp);
 
     view()
         .flex_1()
+        .on_key_down(|_: &KeyEvent| state::activity())
+        .on_mouse_move(|_: &MouseEvent| state::activity())
+        .on_press_down(|_: &PressEvent| state::activity())
         .child(
             view()
                 .flex_row()
@@ -263,6 +296,13 @@ fn vault_page() -> impl IntoElement {
                         }),
                 )
                 .child(plain_button("Lock", state::lock)),
+        )
+        .child(
+            text(move || ui().with(|u| u.notice.clone().unwrap_or_default()))
+                .test_id("notice")
+                .text_color(move || theme().muted_foreground)
+                .px_3()
+                .pb_1(),
         )
         .child(
             view()
@@ -292,7 +332,7 @@ fn vault_page() -> impl IntoElement {
         )
 }
 
-use state::ListState;
+use state::{Field, ListState};
 
 fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl IntoElement {
     let entry = computed(move || rows.with(|r| r.get(at.index()).cloned()));
@@ -331,30 +371,213 @@ fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl Into
         )
 }
 
+/// One labelled line of the details pane, with optional buttons.
+fn detail_row(
+    label: &'static str,
+    value: impl IntoElement,
+    buttons: impl IntoElement,
+) -> impl IntoElement {
+    view().gap_1().child(muted(label)).child(
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(value)
+            .child(buttons),
+    )
+}
+
+fn small_button(
+    label: impl Fn() -> String + 'static,
+    test: &'static str,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .on_press(on_press)
+        .test_id(test)
+        .px_2()
+        .py_1()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().input)
+        .active(|s| s.opacity(0.6))
+        .child(text(label).text_color(move || theme().foreground))
+}
+
 fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElement {
-    let get = move |f: fn(&lisette_client::items::Entry) -> Option<String>| {
+    let has = move |f: fn(&lisette_client::items::Entry) -> bool| {
+        move || selected.with(|e| e.as_ref().is_some_and(f))
+    };
+    let id = move || selected.with_untracked(|e| e.as_ref().map(|e| e.id.clone()));
+    let on_id = move |f: fn(&str)| {
+        move || {
+            if let Some(id) = id() {
+                f(&id);
+            }
+        }
+    };
+
+    // Revealed password and shown notes: only while the same item is
+    // selected, and only after an explicit press.
+    let revealed = signal(None::<String>);
+    let notes = signal(None::<String>);
+    effect(move || {
+        selected.with(|_| ());
+        revealed.set(None);
+        notes.set(None);
+    });
+    let toggle_reveal = move || match revealed.get_untracked() {
+        Some(_) => revealed.set(None),
+        None => revealed.set(
+            id().and_then(|i| state::password(&i))
+                .map(|p| p.to_string()),
+        ),
+    };
+    let toggle_notes = move || match notes.get_untracked() {
+        Some(_) => notes.set(None),
+        None => notes.set(id().and_then(|i| state::notes(&i)).map(|n| n.to_string())),
+    };
+
+    // The TOTP code, refreshed every second while an item with one is shown.
+    let code = signal(None::<(String, u32)>);
+    let refresh = move || {
+        let c = if selected.with_untracked(|e| e.as_ref().is_some_and(|e| e.has_totp)) {
+            id().and_then(|i| state::totp_code(&i))
+                .map(|c| (c.code, c.remaining))
+        } else {
+            None
+        };
+        code.set(c);
+    };
+    effect(move || {
+        selected.with(|_| ());
+        refresh();
+    });
+    set_interval(std::time::Duration::from_secs(1), refresh);
+
+    let text_of = move |f: fn(&lisette_client::items::Entry) -> Option<String>| {
         move || selected.with(|e| e.as_ref().and_then(f).unwrap_or_default())
     };
     view()
         .flex_1()
         .p_4()
-        .gap_2()
+        .gap_3()
         .border_l_1()
         .border_color(move || theme().input)
         .child(
-            text(get(|e| Some(e.name.clone())))
-                .test_id("detail-name")
-                .text_color(move || theme().foreground)
-                .text_lg(),
+            view()
+                .gap_1()
+                .child(
+                    text(text_of(|e| Some(e.name.clone())))
+                        .test_id("detail-name")
+                        .text_color(move || theme().foreground)
+                        .text_lg(),
+                )
+                .child(muted("").into_element())
+                .child(
+                    text(text_of(|e| Some(e.kind.label().to_owned())))
+                        .text_color(move || theme().muted_foreground),
+                ),
         )
-        .child(
-            text(get(|e| Some(e.kind.label().to_owned())))
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(
-            text(get(|e| e.username.clone()))
-                .test_id("detail-username")
+        .child(when(has(|e| e.username.is_some()), move || {
+            detail_row(
+                "Username",
+                text(text_of(|e| e.username.clone()))
+                    .test_id("detail-username")
+                    .text_color(move || theme().foreground),
+                small_button(
+                    || "Copy".into(),
+                    "copy-username",
+                    on_id(|i| state::copy(Field::Username, i)),
+                ),
+            )
+        }))
+        .child(when(has(|e| e.has_password), move || {
+            detail_row(
+                "Password",
+                text(move || revealed.with(|r| r.clone().unwrap_or_else(|| "••••••••••".into())))
+                    .test_id("detail-password")
+                    .font_family("monospace")
+                    .text_color(move || theme().foreground),
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(small_button(
+                        move || {
+                            if revealed.with(Option::is_some) {
+                                "Hide".into()
+                            } else {
+                                "Reveal".into()
+                            }
+                        },
+                        "reveal-password",
+                        toggle_reveal,
+                    ))
+                    .child(small_button(
+                        || "Copy".into(),
+                        "copy-password",
+                        on_id(|i| state::copy(Field::Password, i)),
+                    )),
+            )
+        }))
+        .child(when(has(|e| e.has_totp), move || {
+            detail_row(
+                "Verification code (TOTP)",
+                text(move || {
+                    code.with(|c| match c {
+                        Some((code, left)) => format!("{code}  ·  {left} s"),
+                        None => "unreadable".into(),
+                    })
+                })
+                .test_id("detail-totp")
+                .font_family("monospace")
                 .text_color(move || theme().foreground),
-        )
-        .child(text(get(|e| e.host.clone())).text_color(move || theme().muted_foreground))
+                small_button(
+                    || "Copy".into(),
+                    "copy-totp",
+                    on_id(|i| state::copy(Field::Totp, i)),
+                ),
+            )
+        }))
+        .child(when(has(|e| e.host.is_some()), move || {
+            detail_row(
+                "Website",
+                text(text_of(|e| e.host.clone())).text_color(move || theme().foreground),
+                view(),
+            )
+        }))
+        .child(when(has(|e| e.has_notes), move || {
+            view()
+                .gap_1()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(view().flex_1().child(muted("Notes")))
+                        .child(small_button(
+                            move || {
+                                if notes.with(Option::is_some) {
+                                    "Hide".into()
+                                } else {
+                                    "Show".into()
+                                }
+                            },
+                            "show-notes",
+                            toggle_notes,
+                        )),
+                )
+                .child(when(
+                    move || notes.with(Option::is_some),
+                    move || {
+                        text(move || notes.with(|n| n.clone().unwrap_or_default()))
+                            .test_id("detail-notes")
+                            .text_color(move || theme().foreground)
+                    },
+                ))
+        }))
+        .child(muted(
+            "Enter copies the password · ⌘U the username · ⌘T the code · ⌘L locks",
+        ))
 }

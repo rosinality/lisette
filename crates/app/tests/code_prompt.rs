@@ -27,11 +27,10 @@ fn new_device_code_then_cancel() {
         "lisette-app-test-{}",
         lisette_client::new_device_id()
     ));
-    configure(AppConfig {
-        endpoints,
-        server: "test",
-        config: Config::new(&dir),
-    });
+    let mut app_config = AppConfig::new(endpoints, "test", Config::new(&dir));
+    // Never the real pasteboard in tests.
+    app_config.clipboard = lisette_app::clipboard::Clipboard::memory();
+    configure(app_config);
     let mut app = Headless::start(EngineConfig::new(Root::of::<App>())).unwrap();
     app.wait_for("text:Sign in to Bitwarden").unwrap();
 

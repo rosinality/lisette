@@ -11,6 +11,7 @@
 use std::{
     cell::RefCell,
     sync::{Mutex, mpsc},
+    time::Duration,
 };
 
 use lisette_client::{
@@ -20,8 +21,11 @@ use lisette_client::{
     session::{self, Offline, Prompts, UnlockError},
 };
 use lisette_core::Kdf;
+use lisette_core::totp::Code;
 use nsh_core::prelude::*;
 use zeroize::Zeroizing;
+
+use crate::clipboard::Clipboard;
 
 /// Where the app signs in and keeps its settings.
 #[derive(Clone)]
@@ -32,6 +36,27 @@ pub struct AppConfig {
     pub server: &'static str,
     /// The settings directory.
     pub config: Config,
+    /// Where copies go.
+    pub clipboard: Clipboard,
+    /// How long a copied secret stays on the clipboard.
+    pub clipboard_clear: Duration,
+    /// How long without keyboard or mouse use before the vault locks.
+    pub auto_lock: Duration,
+}
+
+impl AppConfig {
+    /// The defaults: the system clipboard cleared after 30 s, auto-lock
+    /// after 10 minutes.
+    pub fn new(endpoints: Endpoints, server: &'static str, config: Config) -> Self {
+        Self {
+            endpoints,
+            server,
+            config,
+            clipboard: Clipboard::Native,
+            clipboard_clear: Duration::from_secs(30),
+            auto_lock: Duration::from_secs(10 * 60),
+        }
+    }
 }
 
 static APP_CONFIG: Mutex<Option<AppConfig>> = Mutex::new(None);
@@ -70,6 +95,8 @@ pub(crate) struct Ui {
     pub error: Option<String>,
     /// Bumped whenever the vault in the store changes.
     pub version: u64,
+    /// A short status line on the vault page ("Password copied ...").
+    pub notice: Option<String>,
 }
 
 pub(crate) fn ui() -> Signal<Ui> {
@@ -127,6 +154,13 @@ struct Store {
     code_tx: Option<mpsc::Sender<Zeroizing<String>>>,
     /// The root component's owner, for tasks that outlive any page.
     root: Option<Owner>,
+    /// The token of the last secret copied, while it may be on the clipboard.
+    clip_token: Option<isize>,
+    /// The task that clears it.
+    clip_task: Option<Spawned<()>>,
+    /// Auto-lock: ticks since the last keyboard or mouse use, and the ticker.
+    idle_ticks: u32,
+    idle_task: Option<Spawned<()>>,
 }
 
 thread_local! {
@@ -199,9 +233,155 @@ fn opened(vault: Vault, offline: Option<Offline>) {
     ui().update(|u| {
         u.page = Page::Vault;
         u.error = None;
+        u.notice = None;
         u.message.clear();
         u.version += 1;
     });
+    start_auto_lock();
+}
+
+/// Starts the inactivity ticker. It runs under the root owner and counts
+/// ticks since the last keyboard or mouse use ([`activity`]).
+fn start_auto_lock() {
+    let limit = app_config().auto_lock;
+    let tick = (limit / 10).max(Duration::from_secs(1));
+    let ticks_to_lock = (limit.as_millis() / tick.as_millis()).max(1) as u32;
+    STORE.with(|s| s.borrow_mut().idle_ticks = 0);
+    on_root(|| {
+        let task = set_interval(tick, move || {
+            let idle = STORE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.idle_ticks += 1;
+                s.idle_ticks
+            });
+            if idle >= ticks_to_lock {
+                lock();
+            }
+        });
+        STORE.with(|s| {
+            if let Some(old) = s.borrow_mut().idle_task.replace(task) {
+                old.cancel();
+            }
+        });
+    });
+}
+
+/// The person used the keyboard or mouse: restart the auto-lock count.
+pub(crate) fn activity() {
+    STORE.with(|s| s.borrow_mut().idle_ticks = 0);
+}
+
+/// What can be copied from an item.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Field {
+    Username,
+    Password,
+    Totp,
+}
+
+impl Field {
+    fn label(self) -> &'static str {
+        match self {
+            Field::Username => "Username",
+            Field::Password => "Password",
+            Field::Totp => "Verification code",
+        }
+    }
+}
+
+fn with_vault<R>(f: impl FnOnce(&Vault) -> R) -> Option<R> {
+    STORE.with(|s| s.borrow().vault.as_ref().map(f))
+}
+
+/// The item's password, decrypted now, for revealing it.
+pub(crate) fn password(id: &str) -> Option<Zeroizing<String>> {
+    with_vault(|v| v.password(id).ok().flatten()).flatten()
+}
+
+/// The item's notes, decrypted now.
+pub(crate) fn notes(id: &str) -> Option<Zeroizing<String>> {
+    with_vault(|v| v.notes(id).ok().flatten()).flatten()
+}
+
+/// The item's current TOTP code.
+pub(crate) fn totp_code(id: &str) -> Option<Code> {
+    with_vault(|v| v.totp(id).ok().flatten().map(|t| t.code_now())).flatten()
+}
+
+/// Copies a field of the item, and clears the clipboard again after the
+/// configured time unless something else was copied since.
+pub(crate) fn copy(field: Field, id: &str) {
+    let value = match field {
+        Field::Username => with_vault(|v| {
+            v.entries()
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.username.clone())
+                .map(Zeroizing::new)
+        })
+        .flatten(),
+        Field::Password => password(id),
+        Field::Totp => totp_code(id).map(|c| Zeroizing::new(c.code)),
+    };
+    let Some(value) = value else {
+        notify(&format!("{} is empty.", field.label()));
+        return;
+    };
+    let cfg = app_config();
+    let secret = field != Field::Username;
+    on_root(move || {
+        let task = spawn(async move {
+            let Some(token) = cfg.clipboard.write(value).await else {
+                notify("Copying failed.");
+                return;
+            };
+            if !secret {
+                notify(&format!("{} copied.", field.label()));
+                return;
+            }
+            STORE.with(|s| s.borrow_mut().clip_token = Some(token));
+            let secs = cfg.clipboard_clear.as_secs();
+            notify(&format!(
+                "{} copied. The clipboard clears in {secs} s.",
+                field.label()
+            ));
+            timer(cfg.clipboard_clear).await;
+            cfg.clipboard.clear_if(token).await;
+            let ours = STORE.with(|s| {
+                let mut s = s.borrow_mut();
+                (s.clip_token == Some(token)).then(|| s.clip_token.take())
+            });
+            if ours.is_some() {
+                notify("Clipboard cleared.");
+            }
+        });
+        STORE.with(|s| {
+            if let Some(old) = s.borrow_mut().clip_task.replace(task) {
+                old.cancel();
+            }
+        });
+    });
+}
+
+fn notify(message: &str) {
+    ui().update(|u| u.notice = Some(message.to_owned()));
+}
+
+/// Clears a secret this app copied, now (on lock and quit).
+fn clear_clipboard_now() {
+    let token = STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        if let Some(t) = s.clip_task.take() {
+            t.cancel();
+        }
+        s.clip_token.take()
+    });
+    if let Some(token) = token {
+        let cfg = app_config();
+        on_root(move || {
+            spawn(async move { cfg.clipboard.clear_if(token).await });
+        });
+    }
 }
 
 /// Messages from the sign-in worker to the UI.
@@ -249,7 +429,7 @@ impl Prompts for ChannelPrompts {
 
 /// Signs in with the server, syncs, and opens the vault.
 pub(crate) fn sign_in(email: String, kdf: Option<Kdf>) {
-    if ui().with(|u| u.page) != Page::SignIn {
+    if ui().with_untracked(|u| u.page) != Page::SignIn {
         return;
     }
     let password = take_password();
@@ -322,7 +502,7 @@ pub(crate) fn cancel_sign_in() {
 
 /// Unlocks again with the master password, without the server.
 pub(crate) fn unlock() {
-    if ui().with(|u| u.page) != Page::Locked {
+    if ui().with_untracked(|u| u.page) != Page::Locked {
         return;
     }
     let password = take_password();
@@ -363,14 +543,22 @@ pub(crate) fn unlock() {
 
 /// Locks: drops the decrypted vault and its keys.
 pub(crate) fn lock() {
-    if ui().with(|u| u.page) != Page::Vault {
+    if ui().with_untracked(|u| u.page) != Page::Vault {
         return;
     }
-    STORE.with(|s| s.borrow_mut().vault = None);
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.vault = None;
+        if let Some(t) = s.idle_task.take() {
+            t.cancel();
+        }
+    });
+    clear_clipboard_now();
     list_state().set(ListState::default());
     ui().update(|u| {
         u.page = Page::Locked;
         u.error = None;
+        u.notice = None;
         u.version += 1;
     });
 }
@@ -381,7 +569,11 @@ pub(crate) fn sign_out() {
         let mut s = s.borrow_mut();
         s.vault = None;
         s.offline = None;
+        if let Some(t) = s.idle_task.take() {
+            t.cancel();
+        }
     });
+    clear_clipboard_now();
     list_state().set(ListState::default());
     ui().update(|u| {
         u.page = Page::SignIn;

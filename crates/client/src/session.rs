@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     Api, ApiError, TwoFactorAnswer, TwoFactorProvider,
+    items::Vault,
     vault::{self, AccountFormat, Report},
 };
 
@@ -75,6 +76,33 @@ pub fn diagnose(
     kdf: Option<Kdf>,
     prompts: &mut dyn Prompts,
 ) -> Result<Diagnosis, Box<(String, Diagnosis)>> {
+    let (mut d, sync, keys) = login_and_sync(api, email, password, kdf, prompts)?;
+    vault::check_items(&sync, &keys, &mut d.report);
+    Ok(d)
+}
+
+/// Logs in and syncs like [`diagnose`], and returns the unlocked vault for
+/// the app, with the facts about the login (to save confirmed KDF settings).
+pub fn open(
+    api: &Api,
+    email: &str,
+    password: &Zeroizing<String>,
+    kdf: Option<Kdf>,
+    prompts: &mut dyn Prompts,
+) -> Result<(Vault, Diagnosis), Box<(String, Diagnosis)>> {
+    let (d, sync, keys) = login_and_sync(api, email, password, kdf, prompts)?;
+    Ok((Vault::open(&sync, keys), d))
+}
+
+type LoginResult = Result<(Diagnosis, serde_json::Value, vault::Keys), Box<(String, Diagnosis)>>;
+
+fn login_and_sync(
+    api: &Api,
+    email: &str,
+    password: &Zeroizing<String>,
+    kdf: Option<Kdf>,
+    prompts: &mut dyn Prompts,
+) -> LoginResult {
     let mut d = Diagnosis::default();
     let fail = |msg: String, d: &Diagnosis| Box::new((msg, d.clone()));
     if email.trim().is_empty() || password.is_empty() {
@@ -229,6 +257,5 @@ pub fn diagnose(
         }
         Err(e) => return Err(fail(format!("unlocking the user key: {e}"), &d)),
     };
-    vault::check_items(&sync, &keys, &mut d.report);
-    Ok(d)
+    Ok((d, sync, keys))
 }

@@ -25,6 +25,7 @@ pub mod error;
 pub mod kdf;
 pub mod keys;
 pub mod rsa_key;
+pub mod totp;
 pub mod unlock;
 
 pub use enc_string::{EncString, SharedKey};

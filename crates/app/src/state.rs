@@ -1279,3 +1279,221 @@ pub(crate) fn unlock_touch_id() {
         });
     });
 }
+
+/// The Settings window and its shortcut recorder.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Settings {
+    pub open: bool,
+    pub recording: bool,
+    /// The quick-access shortcut in use, as a keystroke.
+    pub shortcut: Option<String>,
+    /// What happened to the last change, or why the saved one is not active.
+    pub note: Option<String>,
+}
+
+pub(crate) fn settings() -> Signal<Settings> {
+    global::<Settings>()
+}
+
+/// Opens the Settings window.
+pub(crate) fn open_settings() {
+    settings().update(|s| {
+        s.open = true;
+        s.recording = false;
+    });
+}
+
+/// A keystroke's label as macOS writes it (`⌥⇧Space`).
+pub(crate) fn shortcut_label(keystroke: &str) -> String {
+    nsh_core::desktop::Shortcut::parse(keystroke, true)
+        .map(|s| s.label_for(nsh_core::platform::Os::MacOs))
+        .unwrap_or_else(|_| keystroke.to_owned())
+}
+
+/// The keystroke a key press makes, for the recorder: `Ok(None)` while only
+/// modifiers are down, an error for a key without Command, Control or
+/// Option (it would take the key from every app).
+pub(crate) fn keystroke_of(ev: &KeyEvent) -> Result<Option<String>, String> {
+    let m = ev.modifiers;
+    keystroke_from(ev.code.as_ref(), [m.ctrl, m.alt, m.shift, m.cmd])
+}
+
+/// [`keystroke_of`] from the key's physical code and the modifiers held
+/// (Control, Option, Shift, Command).
+fn keystroke_from(
+    code: &str,
+    [ctrl, alt, shift, cmd]: [bool; 4],
+) -> Result<Option<String>, String> {
+    let key = match code {
+        c if c.starts_with("Key") && c.len() == 4 => c[3..].to_ascii_lowercase(),
+        c if c.starts_with("Digit") && c.len() == 6 => c[5..].to_owned(),
+        c if c.starts_with('F') && c[1..].parse::<u8>().is_ok_and(|n| (1..=20).contains(&n)) => {
+            c.to_ascii_lowercase()
+        }
+        "Space" => "space".into(),
+        "Minus" => "-".into(),
+        "Equal" => "=".into(),
+        "BracketLeft" => "[".into(),
+        "BracketRight" => "]".into(),
+        "Semicolon" => ";".into(),
+        "Quote" => "'".into(),
+        "Comma" => ",".into(),
+        "Period" => ".".into(),
+        "Slash" => "/".into(),
+        "Backslash" => "\\".into(),
+        "Backquote" => "`".into(),
+        "Enter" => "enter".into(),
+        "ArrowUp" => "up".into(),
+        "ArrowDown" => "down".into(),
+        "ArrowLeft" => "left".into(),
+        "ArrowRight" => "right".into(),
+        c if c.starts_with("Shift")
+            || c.starts_with("Control")
+            || c.starts_with("Alt")
+            || c.starts_with("Meta")
+            || c == "CapsLock"
+            || c == "Fn" =>
+        {
+            return Ok(None);
+        }
+        _ => return Err("That key cannot be a shortcut.".into()),
+    };
+    if !(cmd || ctrl || alt) {
+        // Typing (a keystroke's name, say): not a shortcut press.
+        return Ok(None);
+    }
+    let mut parts = Vec::new();
+    for (on, name) in [(ctrl, "ctrl"), (alt, "alt"), (shift, "shift"), (cmd, "cmd")] {
+        if on {
+            parts.push(name);
+        }
+    }
+    let keystroke = format!("{}+{key}", parts.join("+"));
+    nsh_core::desktop::Shortcut::parse(&keystroke, true).map_err(|e| e.0)?;
+    Ok(Some(keystroke))
+}
+
+/// A keystroke typed by name (`alt+shift+space`), checked as a recorded one is.
+pub(crate) fn keystroke_text(text: &str) -> Result<String, String> {
+    let t = text.trim().to_ascii_lowercase();
+    let shortcut = nsh_core::desktop::Shortcut::parse(&t, true).map_err(|e| e.0)?;
+    let names: Vec<&str> = t.split('+').collect();
+    let has = |n: &[&str]| names[..names.len() - 1].iter().any(|x| n.contains(x));
+    if !(has(&[
+        "cmd", "command", "meta", "mod", "ctrl", "control", "alt", "option", "opt",
+    ])) {
+        return Err("Use Command, Control or Option with the key.".into());
+    }
+    let _ = shortcut;
+    Ok(t)
+}
+
+/// Registers the saved shortcut at start (none by default).
+pub(crate) fn load_shortcut() {
+    let Some(keystroke) = app_config().config.shortcut() else {
+        return;
+    };
+    settings().update(|s| s.shortcut = Some(keystroke.clone()));
+    on_root(move || {
+        let answer = nsh_core::element::desktop::register_global_shortcut(&keystroke, open_quick);
+        spawn(async move {
+            if !answer.await {
+                let label = shortcut_label(&keystroke);
+                settings().update(|s| {
+                    s.note = Some(format!(
+                        "{label} is not active: another app or the system uses it. Choose another."
+                    ))
+                });
+            }
+        });
+    });
+}
+
+/// Sets the quick-access shortcut (`None` clears it). A keystroke another
+/// app or the system holds is refused, and the one before stays.
+pub(crate) fn set_shortcut(keystroke: Option<String>) {
+    let old = settings().with_untracked(|s| s.shortcut.clone());
+    settings().update(|s| s.recording = false);
+    on_root(move || {
+        spawn(async move {
+            use nsh_core::element::desktop::{
+                register_global_shortcut, unregister_global_shortcut,
+            };
+            if let Some(o) = &old {
+                unregister_global_shortcut(o);
+            }
+            let cfg = app_config();
+            let Some(new) = keystroke else {
+                let _ = cfg.config.save_shortcut(None);
+                settings().update(|s| {
+                    s.shortcut = None;
+                    s.note = Some("Quick access has no shortcut.".into());
+                });
+                return;
+            };
+            if register_global_shortcut(&new, open_quick).await {
+                let _ = cfg.config.save_shortcut(Some(&new));
+                let label = shortcut_label(&new);
+                settings().update(|s| {
+                    s.shortcut = Some(new);
+                    s.note = Some(format!("{label} opens quick access."));
+                });
+            } else {
+                if let Some(o) = &old {
+                    let _ = register_global_shortcut(o, open_quick).await;
+                }
+                let label = shortcut_label(&new);
+                settings().update(|s| {
+                    s.note = Some(format!(
+                        "{label} is taken by another app or the system. Choose another."
+                    ))
+                });
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keystroke_from;
+
+    #[test]
+    fn recorded_keys_become_keystrokes() {
+        let none = [false; 4];
+        let alt_shift = [false, true, true, false];
+        let cmd = [false, false, false, true];
+        assert_eq!(
+            keystroke_from("Space", alt_shift),
+            Ok(Some("alt+shift+space".into()))
+        );
+        assert_eq!(
+            keystroke_from("KeyK", [true, false, false, true]),
+            Ok(Some("ctrl+cmd+k".into()))
+        );
+        assert_eq!(keystroke_from("Digit1", cmd), Ok(Some("cmd+1".into())));
+        assert_eq!(
+            keystroke_from("F5", alt_shift),
+            Ok(Some("alt+shift+f5".into()))
+        );
+        assert_eq!(keystroke_from("Slash", cmd), Ok(Some("cmd+/".into())));
+        // Modifiers alone: keep listening.
+        assert_eq!(keystroke_from("ShiftLeft", alt_shift), Ok(None));
+        assert_eq!(keystroke_from("MetaRight", cmd), Ok(None));
+        // A key alone, or with Shift only, is typing, not a shortcut.
+        assert_eq!(keystroke_from("KeyA", none), Ok(None));
+        assert_eq!(
+            keystroke_from("KeyA", [false, false, true, false]),
+            Ok(None)
+        );
+        assert!(keystroke_from("Escape", cmd).is_err());
+        // Typed by name: the same rule.
+        assert_eq!(
+            super::keystroke_text(" Alt+Shift+Space "),
+            Ok("alt+shift+space".into())
+        );
+        assert!(super::keystroke_text("shift+k").is_err());
+        assert!(super::keystroke_text("k").is_err());
+        assert!(super::keystroke_text("alt+nope").is_err());
+        assert_eq!(super::shortcut_label("alt+shift+space"), "⌥⇧Space");
+    }
+}

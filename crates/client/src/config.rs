@@ -135,6 +135,26 @@ impl Config {
         self.write("email", &normalize_email(email))
     }
 
+    /// The quick-access shortcut, as a keystroke (`"alt+shift+space"`), if
+    /// one is set. None by default.
+    pub fn shortcut(&self) -> Option<String> {
+        std::fs::read_to_string(self.dir.join("shortcut"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Sets or clears the quick-access shortcut.
+    pub fn save_shortcut(&self, keystroke: Option<&str>) -> Result<(), String> {
+        match keystroke {
+            Some(k) => self.write("shortcut", k),
+            None => match std::fs::remove_file(self.dir.join("shortcut")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            },
+        }
+    }
+
     /// Whether Touch ID unlock is on for the account. Only a marker: the key
     /// itself is in the Keychain, read only after Touch ID.
     pub fn touch_id(&self, server: &str, email: &str) -> bool {
@@ -225,6 +245,18 @@ mod tests {
                 .count(),
             2
         );
+        std::fs::remove_dir_all(c.dir()).unwrap();
+    }
+
+    #[test]
+    fn shortcut_round_trip() {
+        let c = temp();
+        assert_eq!(c.shortcut(), None);
+        c.save_shortcut(Some("alt+shift+space")).unwrap();
+        assert_eq!(c.shortcut().as_deref(), Some("alt+shift+space"));
+        c.save_shortcut(None).unwrap();
+        c.save_shortcut(None).unwrap();
+        assert_eq!(c.shortcut(), None);
         std::fs::remove_dir_all(c.dir()).unwrap();
     }
 

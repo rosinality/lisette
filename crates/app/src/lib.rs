@@ -9,6 +9,7 @@ pub mod clipboard;
 mod focus;
 mod provider;
 mod quick;
+mod settings;
 mod state;
 pub mod tokens;
 
@@ -58,6 +59,10 @@ pub fn App() -> impl IntoElement {
             [
                 MenuItem::role(MenuRole::About),
                 MenuItem::separator(),
+                MenuItem::new("Settings…")
+                    .shortcut("mod+,")
+                    .on_select(state::open_settings),
+                MenuItem::separator(),
                 MenuItem::new("Quick Access").on_select(state::open_quick),
                 MenuItem::new("Open lisette").on_select(state::show_main),
                 MenuItem::separator(),
@@ -105,11 +110,16 @@ pub fn App() -> impl IntoElement {
                     .on_select(state::sync_now),
                 MenuItem::new("Lock").disabled(!open).on_select(state::lock),
                 MenuItem::separator(),
+                MenuItem::new("Settings…").on_select(state::open_settings),
                 MenuItem::role(MenuRole::Quit).label("Quit lisette"),
             ]),
         );
     });
-    view().child(main_window(page)).child(quick::quick_window())
+    state::load_shortcut();
+    view()
+        .child(main_window(page))
+        .child(quick::quick_window())
+        .child(settings::settings_window())
 }
 
 /// The menu bar icon: a key, drawn as a template (macOS colors it).

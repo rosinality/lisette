@@ -1,0 +1,158 @@
+//! The Settings window: the quick-access shortcut (none by default; shortcut
+//! keys are crowded, so it is the person's to choose).
+
+use nsh_base::{button, input, theme};
+use nsh_core::{desktop::WindowKind, element::desktop::window, prelude::*};
+
+use crate::state::{self, settings};
+
+pub(crate) fn settings_window() -> impl IntoElement {
+    window()
+        .id("settings")
+        .kind(WindowKind::Dialog)
+        .title("lisette Settings")
+        .default_size(size(px(460.0), px(220.0)))
+        .open(move || settings().with(|s| s.open))
+        .on_open_change(|c| {
+            if !c.open {
+                settings().update(|s| {
+                    s.open = false;
+                    s.recording = false;
+                });
+            }
+        })
+        .content(|| {
+            view()
+                .flex_1()
+                .p_4()
+                .gap_3()
+                .bg(move || theme().background)
+                .child(text("Quick access shortcut").text_color(move || theme().foreground))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text(move || {
+                                settings().with(|s| {
+                                    if s.recording {
+                                        "Press the keys, or type them and press Return".to_owned()
+                                    } else {
+                                        s.shortcut
+                                            .as_deref()
+                                            .map(state::shortcut_label)
+                                            .unwrap_or_else(|| "None".to_owned())
+                                    }
+                                })
+                            })
+                            .test_id("shortcut")
+                            .flex_1()
+                            .text_color(move || theme().foreground),
+                        )
+                        .child(recorder())
+                        .child(when(
+                            move || settings().with(|s| s.shortcut.is_some() && !s.recording),
+                            || small("Clear", "clear-shortcut", || state::set_shortcut(None)),
+                        )),
+                )
+                .child(
+                    text(move || settings().with(|s| s.note.clone().unwrap_or_default()))
+                        .test_id("shortcut-note")
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    text("It opens quick access from any app. Use Command, Control or Option.")
+                        .text_color(move || theme().muted_foreground),
+                )
+        })
+}
+
+/// The Record button, and while recording a field that takes the focus and
+/// hears the next key press with its modifiers (the press bubbles from the
+/// focused field to the view around it). The field stays empty.
+fn recorder() -> impl IntoElement {
+    let typed = signal(String::new());
+    view()
+        .flex_row()
+        .gap_2()
+        .child(when(
+            move || settings().with(|s| s.recording),
+            move || {
+                view()
+                    .on_key_down(|ev: &KeyEvent| {
+                        if !settings().with_untracked(|s| s.recording) {
+                            return;
+                        }
+                        if ev.code.as_ref() == "Escape" {
+                            settings().update(|s| s.recording = false);
+                            return;
+                        }
+                        match state::keystroke_of(ev) {
+                            Ok(None) => {}
+                            Ok(Some(k)) => state::set_shortcut(Some(k)),
+                            Err(e) => settings().update(|s| s.note = Some(e)),
+                        }
+                    })
+                    .child(
+                        input()
+                            .test_id("shortcut-keys")
+                            .placeholder("or type alt+shift+space".to_owned())
+                            .auto_focus(true)
+                            .value(move || typed.get())
+                            .on_change(move |t: &str| typed.set(t.to_owned()))
+                            .on_submit(move |t: &str| {
+                                typed.set(String::new());
+                                match state::keystroke_text(t) {
+                                    Ok(k) => state::set_shortcut(Some(k)),
+                                    Err(e) => settings().update(|s| s.note = Some(e)),
+                                }
+                            })
+                            .w(px(140.0))
+                            .px_2()
+                            .py_1()
+                            .border_1()
+                            .border_color(move || theme().input)
+                            .rounded(move || theme().radius)
+                            .text_color(move || theme().foreground),
+                    )
+            },
+        ))
+        .child(
+            button()
+                .on_press(|| {
+                    settings().update(|s| {
+                        s.recording = !s.recording;
+                        s.note = None;
+                    })
+                })
+                .test_id("record-shortcut")
+                .px_3()
+                .py_1()
+                .rounded(move || theme().radius)
+                .border_1()
+                .border_color(move || theme().input)
+                .child(
+                    text(move || {
+                        if settings().with(|s| s.recording) {
+                            "Cancel".to_owned()
+                        } else {
+                            "Record".to_owned()
+                        }
+                    })
+                    .text_color(move || theme().foreground),
+                ),
+        )
+}
+
+fn small(label: &'static str, test: &'static str, f: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .on_press(f)
+        .test_id(test)
+        .px_3()
+        .py_1()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().input)
+        .child(text(label).text_color(move || theme().foreground))
+}

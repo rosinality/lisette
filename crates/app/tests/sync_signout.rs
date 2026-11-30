@@ -113,6 +113,12 @@ fn a_sync_finishing_after_sign_out_saves_nothing() {
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "text:syncing…");
+    // The refresh request is at the server (held there).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seen.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "no refresh request");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     app.press_key("mod+l").unwrap();
     wait(&mut app, "text:lisette is locked");

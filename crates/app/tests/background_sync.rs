@@ -62,9 +62,10 @@ fn unlock_syncs_in_the_background_and_keeps_the_view() {
             (200, token.to_string()),
             (200, sync1.to_string()),
             (200, refreshed.to_string()),
+            (200, "1000".to_string()),
             (200, sync2.to_string()),
         ],
-        3,
+        4,
     );
 
     let dir = std::env::temp_dir().join(format!(
@@ -142,11 +143,12 @@ fn unlock_syncs_in_the_background_and_keeps_the_view() {
     // The refresh grant carried the saved token; the sync the new access token.
     {
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 5);
         assert_eq!(seen[2].0, "/identity/connect/token");
         assert!(seen[2].1.contains("grant_type=refresh_token"));
         assert!(seen[2].1.contains("refresh_token=ref-1"));
-        assert!(seen[3].0.starts_with("/api/sync"));
+        assert_eq!(seen[3].0, "/api/accounts/revision-date");
+        assert!(seen[4].0.starts_with("/api/sync"));
     }
 
     // The cache now holds the newer vault, and still unlocks offline.

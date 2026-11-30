@@ -318,3 +318,30 @@ fn only_invalid_grant_means_the_session_expired() {
         assert!(!e.to_string().contains("secret-refresh"));
     }
 }
+
+#[test]
+fn revision_date_is_read_with_the_bearer_token() {
+    let (ep, seen) = fake_server(vec![
+        (200, "1732950000123", None),
+        (401, "", None),
+        (200, r#""oops""#, None),
+    ]);
+    let api = api(ep);
+    assert_eq!(api.revision_date("tok-9").unwrap(), 1_732_950_000_123);
+    assert_eq!(
+        api.revision_date("tok-9").unwrap_err(),
+        ApiError::Unauthorized
+    );
+    assert!(matches!(
+        api.revision_date("tok-9"),
+        Err(ApiError::Protocol(_))
+    ));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].path, "/api/accounts/revision-date");
+    assert!(
+        seen[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "authorization" && v == "Bearer tok-9")
+    );
+}

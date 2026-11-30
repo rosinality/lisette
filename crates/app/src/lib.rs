@@ -24,6 +24,7 @@ pub fn App() -> impl IntoElement {
     state::set_root_owner(Owner::current());
     state::load_cache();
     on_key("mod+l", |_| state::lock());
+    on_key("mod+r", |_| state::sync_now());
     // Waking from sleep locks: timers do not count the time asleep.
     let seen_wakes = std::cell::Cell::new(None::<u32>);
     effect(move || {
@@ -308,6 +309,7 @@ fn vault_page() -> impl IntoElement {
                             });
                         }),
                 )
+                .child(plain_button("Sync now", state::sync_now))
                 .child(plain_button("Lock", state::lock)),
         )
         .child(
@@ -611,6 +613,6 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                 ))
         }))
         .child(muted(
-            "Enter copies the password · ⌘U the username · ⌘T the code · ⌘L locks",
+            "Enter copies the password · ⌘U the username · ⌘T the code · ⌘R syncs · ⌘L locks",
         ))
 }

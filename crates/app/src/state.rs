@@ -9,8 +9,11 @@
 //! spawned under the root owner, so closing a page never cancels them
 //! halfway.
 //!
-//! After each unlock the vault syncs once in the background with the
-//! refresh token saved at sign-in ([`TokenStore`]). The newer sync replaces
+//! After each unlock, and on "Sync now", the vault syncs in the background
+//! with the refresh token saved at sign-in ([`TokenStore`]). While unlocked,
+//! it also checks every [`AppConfig::sync_interval`] whether the vault changed
+//! on the server (one small request) and syncs only then. The access token
+//! is reused while it is good, and dropped on lock. The newer sync replaces
 //! the vault only when it decrypts with the user key in hand
 //! ([`Offline::resync`]); a result that arrives after locking or signing out
 //! is dropped.
@@ -54,6 +57,8 @@ pub struct AppConfig {
     pub auto_lock: Duration,
     /// Where the refresh token is kept.
     pub tokens: TokenStore,
+    /// How often an unlocked vault checks the server for changes.
+    pub sync_interval: Duration,
 }
 
 impl AppConfig {
@@ -69,6 +74,7 @@ impl AppConfig {
             clipboard_clear: Duration::from_secs(30),
             auto_lock: Duration::from_secs(10 * 60),
             tokens: TokenStore::memory(),
+            sync_interval: Duration::from_secs(15 * 60),
         }
     }
 }
@@ -208,6 +214,21 @@ struct Store {
     /// Moves on at every lock and sign-out: a sync result from an earlier
     /// generation is dropped.
     sync_gen: u64,
+    /// The generation a sync is running in, if one is: one at a time.
+    syncing: Option<u64>,
+    /// The access token while unlocked, and until when to use it.
+    access: Option<Access>,
+    /// The server's revision date of the vault in hand, once known.
+    revision: Option<i64>,
+    /// The periodic check.
+    sync_task: Option<Spawned<()>>,
+}
+
+/// An access token and when to stop using it.
+#[derive(Clone)]
+struct Access {
+    token: Zeroizing<String>,
+    until: std::time::Instant,
 }
 
 thread_local! {
@@ -308,6 +329,40 @@ fn opened(vault: Vault, offline: Option<Offline>) {
         u.version += 1;
     });
     start_auto_lock();
+    start_periodic_sync();
+}
+
+/// Checks the server for changes every [`AppConfig::sync_interval`] while
+/// the vault is open.
+fn start_periodic_sync() {
+    let every = app_config().sync_interval;
+    on_root(|| {
+        let task = set_interval(every, || {
+            if ui().with_untracked(|u| u.page) == Page::Vault {
+                start_sync(SyncKind::Check);
+            }
+        });
+        STORE.with(|s| {
+            if let Some(old) = s.borrow_mut().sync_task.replace(task) {
+                old.cancel();
+            }
+        });
+    });
+}
+
+/// Forgets the session's in-memory parts and stops the timers (lock and
+/// sign-out).
+fn stop_session(s: &mut Store) {
+    s.vault = None;
+    s.sync_gen += 1;
+    s.access = None;
+    s.revision = None;
+    for t in [s.idle_task.take(), s.sync_task.take()]
+        .into_iter()
+        .flatten()
+    {
+        t.cancel();
+    }
 }
 
 /// Starts the inactivity ticker. It runs under the root owner and counts
@@ -623,7 +678,7 @@ pub(crate) fn unlock() {
                 Ok((offline, Ok(vault))) => {
                     STORE.with(|s| s.borrow_mut().offline = Some(offline));
                     opened(vault, None);
-                    start_sync();
+                    start_sync(SyncKind::Full);
                 }
                 Ok((offline, Err(e))) => {
                     STORE.with(|s| s.borrow_mut().offline = Some(offline));
@@ -647,14 +702,7 @@ pub(crate) fn lock() {
     if ui().with_untracked(|u| u.page) != Page::Vault {
         return;
     }
-    STORE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.vault = None;
-        s.sync_gen += 1;
-        if let Some(t) = s.idle_task.take() {
-            t.cancel();
-        }
-    });
+    STORE.with(|s| stop_session(&mut s.borrow_mut()));
     clear_clipboard_now();
     list_state().set(ListState::default());
     ui().update(|u| {
@@ -670,14 +718,10 @@ pub(crate) fn lock() {
 pub(crate) fn sign_out() {
     STORE.with(|s| {
         let mut s = s.borrow_mut();
-        s.vault = None;
+        stop_session(&mut s);
         s.offline = None;
-        s.sync_gen += 1;
         // Signing out forgets the cached vault too.
         let _ = app_config().config.remove_cache();
-        if let Some(t) = s.idle_task.take() {
-            t.cancel();
-        }
     });
     clear_clipboard_now();
     // And the saved session, off the UI thread: the Keychain may prompt.
@@ -714,17 +758,85 @@ enum SyncFail {
     Other(String),
 }
 
-/// The network half of a sync, run off the UI thread: the saved refresh
-/// token, a new access token (keeping a rotated refresh token), the sync.
-fn fetch_sync(cfg: &AppConfig, account: &str) -> Result<serde_json::Value, SyncFail> {
+/// What a sync does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncKind {
+    /// Downloads the vault (after unlock, "Sync now"). Says so while it runs.
+    Full,
+    /// Asks whether the vault changed and downloads it only then (the
+    /// periodic check). Quiet unless something goes wrong.
+    Check,
+}
+
+/// What came back from the server.
+enum Fetched {
+    /// The vault did not change since the last sync.
+    Unchanged,
+    /// The vault, as of `revision` (when the server said).
+    Changed(serde_json::Value),
+}
+
+/// The network half of a sync, run off the UI thread. Uses the access token
+/// in hand while it is good; otherwise (or when the server no longer takes
+/// it) gets a new one with the saved refresh token, keeping a rotated
+/// refresh token. Returns the access token for next time, and the server's
+/// revision date when it gave one.
+fn fetch_sync(
+    cfg: &AppConfig,
+    account: &str,
+    kind: SyncKind,
+    access: Option<Access>,
+    known_revision: Option<i64>,
+) -> (Option<Access>, Option<i64>, Result<Fetched, SyncFail>) {
+    let device = match cfg.config.device_id() {
+        Ok(d) => d,
+        Err(e) => return (access, None, Err(SyncFail::Other(e))),
+    };
+    let api = Api::new(cfg.endpoints.clone(), LISETTE_MACOS, device);
+    let usable = access.filter(|a| a.until > std::time::Instant::now());
+    let reused = usable.is_some();
+    let mut access = match usable {
+        Some(a) => a,
+        None => match new_access(cfg, &api, account) {
+            Ok(a) => a,
+            Err(e) => return (None, None, Err(e)),
+        },
+    };
+    let mut revision = api.revision_date(&access.token);
+    if reused && revision == Err(ApiError::Unauthorized) {
+        // Revoked or expired early: one new access token, one more try.
+        access = match new_access(cfg, &api, account) {
+            Ok(a) => a,
+            Err(e) => return (None, None, Err(e)),
+        };
+        revision = api.revision_date(&access.token);
+    }
+    let revision = match revision {
+        Ok(r) => Some(r),
+        Err(e) if kind == SyncKind::Check => {
+            return (Some(access), None, Err(SyncFail::Other(e.to_string())));
+        }
+        // A full sync goes ahead without it.
+        Err(_) => None,
+    };
+    if kind == SyncKind::Check && revision.is_some() && revision == known_revision {
+        return (Some(access), revision, Ok(Fetched::Unchanged));
+    }
+    let result = api
+        .sync(&access.token)
+        .map(Fetched::Changed)
+        .map_err(|e| SyncFail::Other(e.to_string()));
+    (Some(access), revision, result)
+}
+
+/// A new access token from the saved refresh token.
+fn new_access(cfg: &AppConfig, api: &Api, account: &str) -> Result<Access, SyncFail> {
     let generation = *session_lock();
     let token = match cfg.tokens.get(account) {
         Ok(t) => t,
         Err(TokenError::NotFound) => return Err(SyncFail::NoSession),
         Err(TokenError::Unavailable(e)) => return Err(SyncFail::Other(e)),
     };
-    let device = cfg.config.device_id().map_err(SyncFail::Other)?;
-    let api = Api::new(cfg.endpoints.clone(), LISETTE_MACOS, device);
     let fresh = match api.refresh(&token) {
         Ok(r) => r,
         Err(ApiError::SessionExpired) => {
@@ -756,34 +868,84 @@ fn fetch_sync(cfg: &AppConfig, account: &str) -> Result<serde_json::Value, SyncF
             .set(account, rotated)
             .map_err(|e| SyncFail::Other(format!("saving the session: {e}")))?;
     }
-    api.sync(&fresh.access_token)
-        .map_err(|e| SyncFail::Other(e.to_string()))
+    // Stop using it a little before the server does.
+    let life = fresh.expires_in.unwrap_or(3600).saturating_sub(300).max(60);
+    Ok(Access {
+        token: fresh.access_token,
+        until: std::time::Instant::now() + Duration::from_secs(life),
+    })
 }
 
-/// Syncs once in the background, after an unlock.
-fn start_sync() {
+/// "Sync now": downloads the vault whether or not it changed.
+pub(crate) fn sync_now() {
+    if ui().with_untracked(|u| u.page) == Page::Vault {
+        start_sync(SyncKind::Full);
+    }
+}
+
+/// Starts a sync in the background, unless one is already running.
+fn start_sync(kind: SyncKind) {
     let cfg = app_config();
     let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));
-    let generation = STORE.with(|s| s.borrow().sync_gen);
-    ui().update(|u| u.sync_note = Some("syncing…".into()));
+    let started = STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.syncing == Some(s.sync_gen) {
+            return None;
+        }
+        s.syncing = Some(s.sync_gen);
+        Some((s.sync_gen, s.access.clone(), s.revision))
+    });
+    let Some((generation, access, known)) = started else {
+        return;
+    };
+    if kind == SyncKind::Full {
+        ui().update(|u| u.sync_note = Some("syncing…".into()));
+    }
     on_root(move || {
         spawn(async move {
-            let result = blocking(move || fetch_sync(&cfg, &account)).await;
-            let current = STORE.with(|s| s.borrow().sync_gen) == generation
-                && ui().with_untracked(|u| u.page) == Page::Vault;
+            let result = blocking(move || fetch_sync(&cfg, &account, kind, access, known)).await;
+            let current = STORE.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.syncing == Some(generation) {
+                    s.syncing = None;
+                }
+                s.sync_gen == generation
+            }) && ui().with_untracked(|u| u.page) == Page::Vault;
             if !current {
                 return;
             }
+            let (access, revision, result) = match result {
+                Ok(r) => r,
+                Err(_) => (
+                    None,
+                    None,
+                    Err(SyncFail::Other("the sync stopped unexpectedly".into())),
+                ),
+            };
+            STORE.with(|s| s.borrow_mut().access = access);
             let note = match result {
-                Ok(Ok(sync)) => apply_sync(&sync),
-                Ok(Err(SyncFail::NoSession)) => {
+                Ok(Fetched::Unchanged) => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .ok();
+                    ui().update(|u| u.synced_at = now.or(u.synced_at));
+                    None
+                }
+                Ok(Fetched::Changed(sync)) => {
+                    let note = apply_sync(&sync);
+                    if note.is_none() {
+                        STORE.with(|s| s.borrow_mut().revision = revision);
+                    }
+                    note
+                }
+                Err(SyncFail::NoSession) => {
                     Some("not syncing: sign out and in once to turn sync on".to_owned())
                 }
-                Ok(Err(SyncFail::Expired)) => {
+                Err(SyncFail::Expired) => {
                     Some("not syncing: the session expired; sign out and in again".to_owned())
                 }
-                Ok(Err(SyncFail::Other(e))) => Some(format!("not synced: {e}")),
-                Err(_) => Some("not synced: the sync stopped unexpectedly".to_owned()),
+                Err(SyncFail::Other(e)) => Some(format!("not synced: {e}")),
             };
             ui().update(|u| u.sync_note = note);
         });

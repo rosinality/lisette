@@ -165,6 +165,9 @@ pub struct Refreshed {
     /// A new refresh token when the server rotates it; keep it in place of
     /// the old one.
     pub refresh_token: Option<Zeroizing<String>>,
+    /// How long the access token is good for, in seconds, when the server
+    /// says.
+    pub expires_in: Option<u64>,
 }
 
 impl std::fmt::Debug for Refreshed {
@@ -347,6 +350,7 @@ impl Api {
                     refresh_token: str_field(&v, "refresh_token")
                         .filter(|t| !t.is_empty())
                         .map(|t| Zeroizing::new(t.to_owned())),
+                    expires_in: num(&v, "expires_in"),
                 })
             }
             (400, v) if oauth_code(&v).as_deref() == Some("invalid_grant") => {
@@ -366,6 +370,23 @@ impl Api {
         let url = format!("{}/two-factor/send-email-login", self.endpoints.api);
         match read(self.with_headers(self.agent.post(&url)).send_json(&body))? {
             (200..=299, _) => Ok(()),
+            (status, v) => Err(status_error(status, &v)),
+        }
+    }
+
+    /// When the account's vault last changed (milliseconds since the Unix
+    /// epoch): a small request to tell whether a full sync is needed.
+    pub fn revision_date(&self, access_token: &str) -> Result<i64, ApiError> {
+        let url = format!("{}/accounts/revision-date", self.endpoints.api);
+        let resp = self
+            .with_headers(self.agent.get(&url))
+            .header("Authorization", format!("Bearer {access_token}"))
+            .call();
+        match read(resp)? {
+            (200..=299, v) => v
+                .as_i64()
+                .or_else(|| v.as_str()?.trim().parse().ok())
+                .ok_or(ApiError::Protocol("revision date is not a number")),
             (status, v) => Err(status_error(status, &v)),
         }
     }

@@ -106,6 +106,7 @@ fn refused_and_undecryptable_syncs_change_nothing() {
     let (endpoints, seen) = fake_server(vec![
         (400, r#"{"error":"invalid_grant"}"#, None),
         (200, r#"{"access_token":"tok-2"}"#, None),
+        (200, "1000", None),
         (200, foreign, None),
     ]);
     let mut cfg = AppConfig::new(endpoints, "test", config.clone());
@@ -144,7 +145,7 @@ fn refused_and_undecryptable_syncs_change_nothing() {
         &mut app,
         "text:not synced: the new sync does not decrypt with this vault's key (private key)",
     );
-    assert_eq!(seen.lock().unwrap().len(), 3);
+    assert_eq!(seen.lock().unwrap().len(), 4);
     assert!(app.screen().shows("234234"));
     assert_eq!(config.cache().unwrap(), cache_before);
     assert_eq!(tokens.memory_token().map(|t| t.1), Some("ref-new".into()));

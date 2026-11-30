@@ -151,8 +151,8 @@ impl Category {
 
 /// The unlocked vault: the encrypted items, the keys, and the list.
 pub struct Vault {
-    items: Vec<Value>,
-    keys: Keys,
+    pub(crate) items: Vec<Value>,
+    pub(crate) keys: Keys,
     entries: Vec<Entry>,
     folders: Vec<Group>,
     collections: Vec<Group>,

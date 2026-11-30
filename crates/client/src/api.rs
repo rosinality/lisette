@@ -63,6 +63,11 @@ pub enum ApiError {
         /// OAuth error code, when given.
         code: Option<String>,
     },
+    /// The server refused a change and said why (its `message`, at most
+    /// 300 characters), such as an item changed elsewhere since it was
+    /// read.
+    #[error("the server refused the change: {0}")]
+    Refused(String),
     /// The request did not reach the server or the answer did not arrive.
     #[error("cannot reach the server ({0}); check the network connection")]
     Network(String),
@@ -403,6 +408,51 @@ impl Api {
             (200..=299, v) => Ok(v),
             (status, v) => Err(status_error(status, &v)),
         }
+    }
+}
+
+impl Api {
+    /// Saves a changed item (`PUT /ciphers/{id}`); the answer is the item
+    /// as the server now holds it.
+    pub fn put_cipher(
+        &self,
+        access_token: &str,
+        id: &str,
+        body: &Value,
+    ) -> Result<Value, ApiError> {
+        if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(ApiError::Protocol("item id is not a plain id"));
+        }
+        let url = format!("{}/ciphers/{id}", self.endpoints.api);
+        let resp = self
+            .with_headers(self.agent.put(&url))
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send_json(body);
+        write_answer(read(resp)?)
+    }
+
+    /// Creates an item (`POST /ciphers`); the answer is the new item.
+    pub fn post_cipher(&self, access_token: &str, body: &Value) -> Result<Value, ApiError> {
+        let url = format!("{}/ciphers", self.endpoints.api);
+        let resp = self
+            .with_headers(self.agent.post(&url))
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send_json(body);
+        write_answer(read(resp)?)
+    }
+}
+
+/// A write's answer: the item, or why it was refused.
+fn write_answer((status, v): (u16, Value)) -> Result<Value, ApiError> {
+    match status {
+        200..=299 if v.is_object() => Ok(v),
+        200..=299 => Err(ApiError::Protocol("the saved item did not come back")),
+        400 => Err(ApiError::Refused(
+            str_field(&v, "message")
+                .map(|m| m.chars().take(300).collect())
+                .unwrap_or_else(|| "no reason given".into()),
+        )),
+        status => Err(status_error(status, &v)),
     }
 }
 

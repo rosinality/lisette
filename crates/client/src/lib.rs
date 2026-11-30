@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod config;
+pub mod edit;
 pub mod items;
 mod json;
 pub mod session;

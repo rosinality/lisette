@@ -27,6 +27,7 @@ use std::{
 use lisette_client::{
     Api, ApiError, Endpoints, LISETTE_MACOS, TwoFactorProvider,
     config::{AutoLock, Config},
+    edit::{Draft as ItemDraft, Original, merge_saved},
     items::{Category, Entry, Kind, Vault},
     session::{self, Offline, Opened, Prompts, ResyncError, UnlockError},
 };
@@ -357,6 +358,11 @@ struct Store {
     sync_task: Option<Spawned<()>>,
     /// The app in front when quick access opened (its process id).
     previous_app: Option<i32>,
+    /// The item being edited as it was synced (`None` for a new item).
+    editing: Option<Original>,
+    /// Counts saves: a sync that started before one is not taken (it could
+    /// hold the item as it was), and runs again.
+    writes: u64,
 }
 
 /// An access token and when to stop using it.
@@ -584,6 +590,7 @@ fn start_periodic_sync() {
 /// sign-out).
 fn stop_session(s: &mut Store) {
     s.vault = None;
+    s.editing = None;
     s.sync_gen += 1;
     s.access = None;
     s.revision = None;
@@ -1016,6 +1023,7 @@ pub(crate) fn lock() {
     STORE.with(|s| stop_session(&mut s.borrow_mut()));
     clear_clipboard_now();
     forget_generated();
+    editor().set(Editor::default());
     list_state().set(ListState::default());
     ui().update(|u| {
         u.sync_note = None;
@@ -1037,6 +1045,7 @@ pub(crate) fn sign_out() {
     });
     clear_clipboard_now();
     forget_generated();
+    editor().set(Editor::default());
     // And the saved session, off the UI thread: the Keychain may prompt.
     let cfg = app_config();
     let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));
@@ -1214,9 +1223,9 @@ fn start_sync(kind: SyncKind) {
             return None;
         }
         s.syncing = Some(s.sync_gen);
-        Some((s.sync_gen, s.access.clone(), s.revision))
+        Some((s.sync_gen, s.access.clone(), s.revision, s.writes))
     });
-    let Some((generation, access, known)) = started else {
+    let Some((generation, access, known, writes)) = started else {
         return;
     };
     if kind == SyncKind::Full {
@@ -1252,6 +1261,12 @@ fn start_sync(kind: SyncKind) {
                         .ok();
                     ui().update(|u| u.synced_at = now.or(u.synced_at));
                     None
+                }
+                Ok(Fetched::Changed(_)) if STORE.with(|s| s.borrow().writes) != writes => {
+                    // Fetched before a save landed: it may hold the item as
+                    // it was. Fetch again.
+                    start_sync(SyncKind::Full);
+                    return;
                 }
                 Ok(Fetched::Changed(sync)) => {
                     let note = apply_sync(&sync);
@@ -1710,4 +1725,276 @@ mod tests {
         assert!(super::keystroke_text("alt+nope").is_err());
         assert_eq!(super::shortcut_label("alt+shift+space"), "⌥⇧Space");
     }
+}
+
+// ---- Editing ---------------------------------------------------------
+
+/// The editor: the draft (decrypted; it is on screen anyway) and how the
+/// save is going. Dropped on lock and sign-out.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Editor {
+    pub open: bool,
+    /// A new item rather than a change.
+    pub new: bool,
+    pub draft: ItemDraft,
+    pub saving: bool,
+    pub error: Option<String>,
+    pub show_password: bool,
+    pub show_generator: bool,
+}
+
+pub(crate) fn editor() -> Signal<Editor> {
+    global::<Editor>()
+}
+
+pub(crate) fn editing() -> bool {
+    editor().with_untracked(|e| e.open)
+}
+
+/// Edits an item, if lisette can carry all of it; otherwise says why.
+pub(crate) fn begin_edit(id: &str) {
+    match with_vault(|v| v.begin_edit(id)) {
+        Some(Ok((original, draft))) => {
+            STORE.with(|s| s.borrow_mut().editing = Some(original));
+            editor().set(Editor {
+                open: true,
+                draft,
+                ..Default::default()
+            });
+        }
+        Some(Err(why)) => notify(&why),
+        None => {}
+    }
+}
+
+/// Starts a new item (a login), in the folder being shown if one is.
+pub(crate) fn new_item() {
+    if ui().with_untracked(|u| u.page) != Page::Vault {
+        return;
+    }
+    let mut draft = ItemDraft::new(Kind::Login);
+    if let Category::Folder(id) = list_state().with_untracked(|l| l.category.clone()) {
+        draft.folder_id = Some(id);
+    }
+    STORE.with(|s| s.borrow_mut().editing = None);
+    editor().set(Editor {
+        open: true,
+        new: true,
+        draft,
+        ..Default::default()
+    });
+}
+
+/// Leaves the editor without saving.
+pub(crate) fn cancel_edit() {
+    STORE.with(|s| s.borrow_mut().editing = None);
+    editor().set(Editor::default());
+}
+
+/// The folders, for the editor's folder choice.
+pub(crate) fn folders() -> Vec<lisette_client::items::Group> {
+    with_vault(|v| v.folders().to_vec()).unwrap_or_default()
+}
+
+/// A folder's name.
+pub(crate) fn folder_name(id: &str) -> Option<String> {
+    with_vault(|v| {
+        v.folders()
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| f.name.clone())
+    })
+    .flatten()
+}
+
+enum Write {
+    Put { id: String, body: serde_json::Value },
+    Post { body: serde_json::Value },
+}
+
+/// The network half of a save, off the UI thread: the access token in
+/// hand, or a new one; after a 401 one new token and one more try. Never
+/// tried again after a network failure: the server may have taken it.
+fn send_write(
+    cfg: &AppConfig,
+    account: &str,
+    access: Option<Access>,
+    write: &Write,
+) -> (Option<Access>, Result<serde_json::Value, (String, bool)>) {
+    let device = match cfg.config.device_id() {
+        Ok(d) => d,
+        Err(e) => return (access, Err((e, false))),
+    };
+    let api = Api::new(cfg.endpoints.clone(), LISETTE_MACOS, device);
+    let fail = |e: SyncFail| match e {
+        SyncFail::NoSession => (
+            "Saving needs a session: sign out and in once, then try again.".to_owned(),
+            false,
+        ),
+        SyncFail::Expired => (
+            "The session expired: sign out and in again, then try again.".to_owned(),
+            false,
+        ),
+        SyncFail::Other(e) => (format!("Not saved: {e}"), false),
+    };
+    let usable = access.filter(|a| a.until > std::time::Instant::now());
+    let reused = usable.is_some();
+    let mut access = match usable {
+        Some(a) => a,
+        None => match new_access(cfg, &api, account) {
+            Ok(a) => a,
+            Err(e) => return (None, Err(fail(e))),
+        },
+    };
+    let send = |token: &str| match write {
+        Write::Put { id, body } => api.put_cipher(token, id, body),
+        Write::Post { body } => api.post_cipher(token, body),
+    };
+    let mut result = send(&access.token);
+    if reused && result == Err(ApiError::Unauthorized) {
+        access = match new_access(cfg, &api, account) {
+            Ok(a) => a,
+            Err(e) => return (None, Err(fail(e))),
+        };
+        result = send(&access.token);
+    }
+    let result = result.map_err(|e| match e {
+        ApiError::Network(_) => (
+            format!("{e}. It may or may not have been saved; lisette syncs to find out."),
+            true,
+        ),
+        ApiError::Refused(m) => (format!("The server refused the change: {m}"), false),
+        e => (format!("Not saved: {e}"), false),
+    });
+    (Some(access), result)
+}
+
+/// Saves the editor's draft: encrypts here, sends in the background, then
+/// takes the server's answer into the vault and the sealed copy and
+/// selects the item.
+pub(crate) fn save_edit() {
+    let (open, saving, draft, new) =
+        editor().with_untracked(|e| (e.open, e.saving, e.draft.clone(), e.new));
+    if !open || saving {
+        return;
+    }
+    let original = STORE.with(|s| s.borrow().editing.clone());
+    let built = with_vault(|v| match (&original, new) {
+        (Some(o), false) => v.edit_request(o, &draft).map(|body| Write::Put {
+            id: o.id().to_owned(),
+            body,
+        }),
+        (_, true) => v.create_request(&draft).map(|body| Write::Post { body }),
+        (None, false) => Err("Nothing is being edited.".to_owned()),
+    });
+    let write = match built {
+        Some(Ok(w)) => w,
+        Some(Err(why)) => {
+            editor().update(|e| e.error = Some(why));
+            return;
+        }
+        None => return,
+    };
+    editor().update(|e| {
+        e.saving = true;
+        e.error = None;
+    });
+    let (cfg, _, account) = current_account();
+    let (generation, access) = STORE.with(|s| {
+        let s = s.borrow();
+        (s.sync_gen, s.access.clone())
+    });
+    on_root(move || {
+        spawn(async move {
+            let sent = blocking(move || send_write(&cfg, &account, access, &write)).await;
+            let current = STORE.with(|s| s.borrow().sync_gen == generation)
+                && ui().with_untracked(|u| u.page) == Page::Vault;
+            if !current {
+                // Locked or signed out meanwhile: the next sync shows it.
+                return;
+            }
+            let (access, result) = match sent {
+                Ok(r) => r,
+                Err(_) => (
+                    None,
+                    Err(("The save stopped unexpectedly.".to_owned(), true)),
+                ),
+            };
+            STORE.with(|s| s.borrow_mut().access = access);
+            match result {
+                Ok(reply) => saved(original.as_ref(), &reply),
+                Err((why, check)) => {
+                    editor().update(|e| {
+                        e.saving = false;
+                        e.error = Some(why);
+                    });
+                    if check {
+                        start_sync(SyncKind::Full);
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// Takes a saved item into the vault and the sealed copy.
+fn saved(original: Option<&Original>, reply: &serde_json::Value) {
+    let item = merge_saved(original, reply);
+    let id = item
+        .get("id")
+        .and_then(|i| i.as_str())
+        .unwrap_or("")
+        .to_owned();
+    let taken = STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.writes += 1;
+        s.editing = None;
+        let (Some(vault), Some(offline)) = (s.vault.as_ref(), s.offline.as_ref()) else {
+            return false;
+        };
+        match offline.with_item(vault, &item) {
+            Ok((vault, offline)) => {
+                s.vault = Some(vault);
+                s.offline = Some(offline);
+                true
+            }
+            Err(_) => false,
+        }
+    });
+    editor().set(Editor::default());
+    if !taken {
+        // Saved on the server; a full sync brings it.
+        notify("Saved. Syncing to show it.");
+        start_sync(SyncKind::Full);
+        return;
+    }
+    let cfg = app_config();
+    let email = draft().with_untracked(|d| d.email.clone());
+    if let Some(cache) = STORE.with(|s| {
+        s.borrow()
+            .offline
+            .as_ref()
+            .map(|o| o.to_cache(cfg.server, &email))
+    }) {
+        let _ = cfg.config.save_cache(&cache);
+    }
+    // Show it: in the current list if it is there, otherwise in all items.
+    let (mut category, query) =
+        list_state().with_untracked(|l| (l.category.clone(), l.query.clone()));
+    let mut at = list(&category, &query).iter().position(|e| e.id == id);
+    if at.is_none() {
+        category = Category::All;
+        at = list(&category, "").iter().position(|e| e.id == id);
+    }
+    batch(|| {
+        list_state().update(|l| {
+            if l.category != category {
+                l.category = category;
+                l.query.clear();
+            }
+            l.selected = at.unwrap_or(0);
+        });
+        ui().update(|u| u.version += 1);
+        notify("Saved.");
+    });
 }

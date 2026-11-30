@@ -1433,6 +1433,7 @@ dependencies = [
  "lisette-core",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tiny_http",
  "ureq",

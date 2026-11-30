@@ -6,6 +6,7 @@
 
 pub mod biometrics;
 pub mod clipboard;
+mod editor;
 mod focus;
 mod generator;
 mod idle;
@@ -359,12 +360,18 @@ fn vault_page() -> impl IntoElement {
         ..Default::default()
     };
     on_key_with("down", always(), move |_| {
+        if state::editing() {
+            return;
+        }
         let n = count();
         list_state().update(|l| l.selected = (l.selected + 1).min(n.saturating_sub(1)));
     });
     on_key_with("up", always(), move |_| {
-        list_state().update(|l| l.selected = l.selected.saturating_sub(1))
+        if !state::editing() {
+            list_state().update(|l| l.selected = l.selected.saturating_sub(1))
+        }
     });
+    on_key("mod+n", |_| state::new_item());
     on_key_with(
         "escape",
         KeyOptions {
@@ -372,6 +379,9 @@ fn vault_page() -> impl IntoElement {
             ..Default::default()
         },
         move |_| {
+            if state::editing() {
+                return;
+            }
             list_state().update(|l| {
                 l.query.clear();
                 l.selected = 0;
@@ -389,6 +399,9 @@ fn vault_page() -> impl IntoElement {
             ..Default::default()
         };
         on_key_with(key, opts, move |_| {
+            if state::editing() {
+                return;
+            }
             if let Some(id) = selected_id() {
                 state::copy(field, &id);
             }
@@ -446,6 +459,7 @@ fn vault_page() -> impl IntoElement {
                             )
                     },
                 ))
+                .child(plain_button("New", state::new_item))
                 .child(plain_button("Sync now", state::sync_now))
                 .child(plain_button("Lock", state::lock)),
         )
@@ -509,7 +523,16 @@ fn vault_page() -> impl IntoElement {
                                 .flex_1(),
                         ),
                 )
-                .child(detail(selected)),
+                .child({
+                    let editing = computed(move || state::editor().with(|e| e.open));
+                    dynamic(move || {
+                        if editing.get() {
+                            editor::editor_pane().into_element()
+                        } else {
+                            detail(selected).into_element()
+                        }
+                    })
+                }),
         )
 }
 
@@ -742,10 +765,38 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                         .text_color(move || theme().foreground)
                         .text_lg(),
                 )
-                .child(muted("").into_element())
                 .child(
-                    text(text_of(|e| Some(e.kind.label().to_owned())))
-                        .text_color(move || theme().muted_foreground),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            text(move || {
+                                selected.with(|e| {
+                                    e.as_ref()
+                                        .map(|e| {
+                                            match e.folder_id.as_deref().and_then(state::folder_name) {
+                                                Some(f) => format!("{} · {f}", e.kind.label()),
+                                                None => e.kind.label().to_owned(),
+                                            }
+                                        })
+                                        .unwrap_or_default()
+                                })
+                            })
+                            .test_id("detail-kind")
+                            .text_color(move || theme().muted_foreground),
+                        )
+                        .child(when(
+                            move || selected.with(Option::is_some),
+                            move || {
+                                small_button(
+                                    || "Edit".into(),
+                                    "edit-item",
+                                    on_id(state::begin_edit),
+                                )
+                            },
+                        )),
                 ),
         )
         .child(when(has(|e| e.username.is_some()), move || {
@@ -852,6 +903,6 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                 ))
         }))
         .child(muted(
-            "Enter copies the password · ⌘U the username · ⌘T the code · ⌘R syncs · ⌘L locks",
+            "Enter copies the password · ⌘U the username · ⌘T the code · ⌘N new item · ⌘R syncs · ⌘L locks",
         ))
 }

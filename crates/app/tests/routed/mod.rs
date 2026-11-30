@@ -53,6 +53,9 @@ pub struct Server {
     pub revision: i64,
     pub seen: Vec<Request>,
     pub extra: Option<Extra>,
+    /// Holds the next sync's answer back this long (made when asked, sent
+    /// late), to let other requests overtake it.
+    pub sync_delay_once: Option<Duration>,
 }
 
 impl Server {
@@ -72,39 +75,57 @@ impl Server {
 pub fn routed_server(state: Arc<Mutex<Server>>) -> Endpoints {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = Arc::new(server);
     thread::spawn(move || {
-        for mut req in server.incoming_requests() {
-            let mut body = String::new();
-            req.as_reader().read_to_string(&mut body).unwrap();
-            let r = Request {
-                method: req.method().to_string(),
-                path: req.url().to_owned(),
-                body: body.clone(),
-            };
-            let mut s = state.lock().unwrap();
-            s.seen.push(r.clone());
-            let extra = s.extra.as_mut().and_then(|h| h(&r));
-            let (status, answer) = if let Some(a) = extra {
-                a
-            } else if r.path.ends_with("/connect/token") && body.contains("grant_type=password") {
-                (200, s.token.clone())
-            } else if r.path.ends_with("/connect/token") {
-                (
-                    200,
-                    json!({ "access_token": "tok-r", "expires_in": 3600 }).to_string(),
-                )
-            } else if r.path.ends_with("/accounts/revision-date") {
-                (200, s.revision.to_string())
-            } else if r.path.starts_with("/api/sync") {
-                (200, s.sync.clone())
-            } else {
-                (404, String::new())
-            };
-            drop(s);
-            let _ = req.respond(tiny_http::Response::from_string(answer).with_status_code(status));
+        for req in server.incoming_requests() {
+            let state = state.clone();
+            // Each request on its own thread, so a held-back answer does
+            // not hold the others.
+            thread::spawn(move || answer(req, state));
         }
     });
     Endpoints::self_hosted(&base)
+}
+
+fn answer(mut req: tiny_http::Request, state: Arc<Mutex<Server>>) {
+    {
+        let mut body = String::new();
+        req.as_reader().read_to_string(&mut body).unwrap();
+        let r = Request {
+            method: req.method().to_string(),
+            path: req.url().to_owned(),
+            body: body.clone(),
+        };
+        let mut s = state.lock().unwrap();
+        s.seen.push(r.clone());
+        let extra = s.extra.as_mut().and_then(|h| h(&r));
+        let (status, answer) = if let Some(a) = extra {
+            a
+        } else if r.path.ends_with("/connect/token") && body.contains("grant_type=password") {
+            (200, s.token.clone())
+        } else if r.path.ends_with("/connect/token") {
+            (
+                200,
+                json!({ "access_token": "tok-r", "expires_in": 3600 }).to_string(),
+            )
+        } else if r.path.ends_with("/accounts/revision-date") {
+            (200, s.revision.to_string())
+        } else if r.path.starts_with("/api/sync") {
+            (200, s.sync.clone())
+        } else {
+            (404, String::new())
+        };
+        let delay = if r.path.starts_with("/api/sync") {
+            s.sync_delay_once.take()
+        } else {
+            None
+        };
+        drop(s);
+        if let Some(d) = delay {
+            thread::sleep(d);
+        }
+        let _ = req.respond(tiny_http::Response::from_string(answer).with_status_code(status));
+    }
 }
 
 pub fn wait(app: &mut Headless, what: &str) {

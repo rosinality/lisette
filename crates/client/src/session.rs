@@ -290,6 +290,42 @@ impl Offline {
         Ok((Vault::open(sync, keys), offline))
     }
 
+    /// Takes one saved item (the server's answer to a save, laid over the
+    /// item as it was: [`crate::edit::merge_saved`]) into the vault and the
+    /// sealed copy, without a full sync. The sealed vault is opened with the
+    /// user key of `current`, the item put in place of the one with its id
+    /// (or added), and the result checked and sealed as [`Offline::resync`]
+    /// does.
+    pub fn with_item(
+        &self,
+        current: &Vault,
+        item: &serde_json::Value,
+    ) -> Result<(Vault, Offline), ResyncError> {
+        let json = self
+            .vault
+            .decrypt(current.user_key())
+            .map_err(|_| ResyncError::Undecryptable("sealed vault"))?;
+        let mut sync: serde_json::Value = serde_json::from_slice(&json)
+            .map_err(|_| ResyncError::Undecryptable("sealed vault"))?;
+        drop(json);
+        let id = item.get("id").and_then(|i| i.as_str()).unwrap_or("");
+        if id.is_empty() {
+            return Err(ResyncError::Undecryptable("saved item has no id"));
+        }
+        let ciphers = sync
+            .get_mut("ciphers")
+            .and_then(|c| c.as_array_mut())
+            .ok_or(ResyncError::Undecryptable("no items"))?;
+        match ciphers
+            .iter_mut()
+            .find(|c| c.get("id").and_then(|i| i.as_str()) == Some(id))
+        {
+            Some(c) => *c = item.clone(),
+            None => ciphers.push(item.clone()),
+        }
+        self.resync(current, &sync)
+    }
+
     /// Unlocks with the master password alone: derives the master key and
     /// unwraps the keys locally. Sends nothing anywhere.
     pub fn unlock(&self, password: &Zeroizing<String>) -> Result<Vault, UnlockError> {

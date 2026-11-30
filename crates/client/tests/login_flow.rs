@@ -251,3 +251,21 @@ fn sync_sends_the_bearer_token_and_normalizes_keys() {
     assert_eq!(seen[0].path, "/api/sync?excludeDomains=true");
     assert_eq!(seen[0].headers["authorization"], "Bearer tok-123");
 }
+
+#[test]
+fn unreachable_server_says_so_plainly() {
+    // A port nothing listens on: bind one, then close it.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let base = format!("http://127.0.0.1:{port}");
+    let ep = Endpoints {
+        identity: base.clone(),
+        api: base,
+    };
+    let e = api(ep).prelogin("user@example.com").unwrap_err();
+    assert!(matches!(e, ApiError::Network(_)), "{e:?}");
+    assert!(e.to_string().starts_with("cannot reach the server"), "{e}");
+}

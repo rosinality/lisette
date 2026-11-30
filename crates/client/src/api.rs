@@ -60,7 +60,7 @@ pub enum ApiError {
         code: Option<String>,
     },
     /// The request did not reach the server or the answer did not arrive.
-    #[error("network error: {0}")]
+    #[error("cannot reach the server ({0}); check the network connection")]
     Network(String),
     /// The answer was not in the expected shape.
     #[error("unexpected response: {0}")]

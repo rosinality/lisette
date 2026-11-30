@@ -188,6 +188,14 @@ fn rows_actions_copies_and_unlock() {
     }
     assert_eq!(clipboard.memory_text().as_deref(), Some(code.as_str()));
 
+    // Open Website opens the first one a browser opens, and gives no
+    // focus back.
+    assert_eq!(ask(&mut app, |h| h.run("mail", "open")), Ok(Then::Hide));
+    assert_eq!(
+        app.screen().opened_urls(),
+        ["https://mail.example.com/login"]
+    );
+
     // Show in lisette selects the item.
     assert_eq!(ask(&mut app, |h| h.run("wifi", "edit")), Ok(Then::Hide));
     app.wait_until("Wi-Fi notes selected", Duration::from_secs(5), |s| {

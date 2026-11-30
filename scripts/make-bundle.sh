@@ -58,7 +58,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 IDENTITY="${LISETTE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning \
-  | awk '/"Apple Development: / { print $2; exit }')}"
+  | awk '/"Apple Development: / && !found { print $2; found = 1 }')}"
 if [ -z "$IDENTITY" ]; then
   echo "no Apple Development identity in the keychain; set LISETTE_SIGN_IDENTITY (- for ad hoc)" >&2
   exit 1

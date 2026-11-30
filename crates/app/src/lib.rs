@@ -652,7 +652,9 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                 small_button(
                     || "Copy".into(),
                     "copy-username",
-                    on_id(|i| state::copy(Field::Username, i)),
+                    on_id(|i| {
+                        state::copy(Field::Username, i);
+                    }),
                 ),
             )
         }))
@@ -680,7 +682,9 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                     .child(small_button(
                         || "Copy".into(),
                         "copy-password",
-                        on_id(|i| state::copy(Field::Password, i)),
+                        on_id(|i| {
+                            state::copy(Field::Password, i);
+                        }),
                     )),
             )
         }))
@@ -699,7 +703,9 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                 small_button(
                     || "Copy".into(),
                     "copy-totp",
-                    on_id(|i| state::copy(Field::Totp, i)),
+                    on_id(|i| {
+                        state::copy(Field::Totp, i);
+                    }),
                 ),
             )
         }))

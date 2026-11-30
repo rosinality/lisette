@@ -57,7 +57,8 @@ pub(crate) fn search(query: &str) -> Vec<Row> {
         .collect()
 }
 
-/// Copies a field of the item (cleared again as any copy is).
-pub(crate) fn act(id: &str, field: Field) {
-    state::copy(field, id);
+/// Copies a field of the item (cleared again as any copy is). False when
+/// the item has nothing there, and nothing was copied.
+pub(crate) fn act(id: &str, field: Field) -> bool {
+    state::copy(field, id)
 }

@@ -7,7 +7,11 @@
 
 use nsh_base::{button, input, theme};
 use nsh_core::{
-    desktop::WindowKind, element::KeyOptions, element::desktop::window, keymap::When, prelude::*,
+    desktop::{WindowCloseCause, WindowKind},
+    element::KeyOptions,
+    element::desktop::window,
+    keymap::When,
+    prelude::*,
 };
 
 use crate::{
@@ -25,7 +29,9 @@ pub(crate) fn quick_window() -> impl IntoElement {
         .open(move || quick().with(|q| q.open))
         .on_open_change(move |c| {
             if !c.open {
-                quick().update(|q| q.open = false);
+                // Escape gives the keyboard back to the app before; losing
+                // the focus means the person already went elsewhere.
+                state::close_quick(c.reason == WindowCloseCause::Escape);
             }
         })
         .content(|| {
@@ -90,8 +96,7 @@ fn search_view() -> impl IntoElement {
         };
         on_key_with(key, opts, move |_| {
             if let Some(row) = selected.with_untracked(|r| r.clone()) {
-                provider::act(&row.id, field);
-                state::close_quick(true);
+                act(&row.id, field);
             }
         });
     }
@@ -115,6 +120,7 @@ fn search_view() -> impl IntoElement {
                     quick().update(|q| {
                         q.query = s.to_owned();
                         q.selected = 0;
+                        q.note = None;
                     })
                 }),
         )
@@ -129,6 +135,11 @@ fn search_view() -> impl IntoElement {
             }
             v.into_element()
         }))
+        .child(
+            text(move || quick().with(|q| q.note.clone().unwrap_or_default()))
+                .test_id("quick-note")
+                .text_color(move || theme().destructive),
+        )
         .child(muted_text(|| {
             "Enter copies the password · ⌘U the username · ⌘T the code · Esc closes".into()
         }))
@@ -138,10 +149,7 @@ fn row_view(i: usize, row: Row) -> impl IntoElement {
     let is_selected = move || quick().with(|q| q.selected) == i;
     let id = row.id.clone();
     button()
-        .on_press(move || {
-            provider::act(&id, Field::Password);
-            state::close_quick(true);
-        })
+        .on_press(move || act(&id, Field::Password))
         .px_3()
         .py_2()
         .rounded(move || theme().radius)
@@ -158,6 +166,22 @@ fn row_view(i: usize, row: Row) -> impl IntoElement {
                 .child(text(row.name.clone()).text_color(move || theme().foreground))
                 .child(muted_text(move || row.detail.clone())),
         )
+}
+
+/// Copies the field and closes, or, when the item has nothing there, stays
+/// open and says so (closing would leave the clipboard as it was, and ⌘V
+/// would paste something else).
+fn act(id: &str, field: Field) {
+    if provider::act(id, field) {
+        state::close_quick(true);
+    } else {
+        let what = match field {
+            Field::Password => "password",
+            Field::Username => "username",
+            Field::Totp => "verification code",
+        };
+        quick().update(|q| q.note = Some(format!("This item has no {what}.")));
+    }
 }
 
 fn unlock_view() -> impl IntoElement {

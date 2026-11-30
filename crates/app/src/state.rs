@@ -177,6 +177,8 @@ pub(crate) struct Quick {
     pub query: String,
     pub selected: usize,
     pub reopen_after_unlock: bool,
+    /// Why nothing was copied ("This item has no verification code.").
+    pub note: Option<String>,
 }
 
 pub(crate) fn quick() -> Signal<Quick> {
@@ -230,11 +232,12 @@ pub(crate) fn open_quick() {
     });
 }
 
-/// Closes it; after a copy, gives the keyboard back to the previous app.
-pub(crate) fn close_quick(copied: bool) {
+/// Closes it; after a copy or Escape, gives the keyboard back to the app
+/// that was in front.
+pub(crate) fn close_quick(give_back: bool) {
     quick().update(|q| q.open = false);
     let previous = STORE.with(|s| s.borrow_mut().previous_app.take());
-    if let (true, Some(pid)) = (copied, previous) {
+    if let (true, Some(pid)) = (give_back, previous) {
         on_root(move || {
             spawn(async move { crate::focus::activate(pid).await });
         });
@@ -561,7 +564,7 @@ pub(crate) fn totp_code(id: &str) -> Option<Code> {
 
 /// Copies a field of the item, and clears the clipboard again after the
 /// configured time unless something else was copied since.
-pub(crate) fn copy(field: Field, id: &str) {
+pub(crate) fn copy(field: Field, id: &str) -> bool {
     let value = match field {
         Field::Username => with_vault(|v| {
             v.entries()
@@ -576,7 +579,7 @@ pub(crate) fn copy(field: Field, id: &str) {
     };
     let Some(value) = value else {
         notify(&format!("{} is empty.", field.label()));
-        return;
+        return false;
     };
     let cfg = app_config();
     let secret = field != Field::Username;
@@ -612,6 +615,7 @@ pub(crate) fn copy(field: Field, id: &str) {
             }
         });
     });
+    true
 }
 
 fn notify(message: &str) {
@@ -1412,43 +1416,46 @@ pub(crate) fn load_shortcut() {
 /// Sets the quick-access shortcut (`None` clears it). A keystroke another
 /// app or the system holds is refused, and the one before stays.
 pub(crate) fn set_shortcut(keystroke: Option<String>) {
+    use nsh_core::element::desktop::{register_global_shortcut, unregister_global_shortcut};
     let old = settings().with_untracked(|s| s.shortcut.clone());
     settings().update(|s| s.recording = false);
+    // Registered right here under the root owner: a shortcut lives as long
+    // as the owner it was registered under, so never from inside a task.
     on_root(move || {
+        if let Some(o) = &old {
+            unregister_global_shortcut(o);
+        }
+        let cfg = app_config();
+        let Some(new) = keystroke else {
+            let _ = cfg.config.save_shortcut(None);
+            settings().update(|s| {
+                s.shortcut = None;
+                s.note = Some("Quick access has no shortcut.".into());
+            });
+            return;
+        };
+        let answer = register_global_shortcut(&new, open_quick);
         spawn(async move {
-            use nsh_core::element::desktop::{
-                register_global_shortcut, unregister_global_shortcut,
-            };
-            if let Some(o) = &old {
-                unregister_global_shortcut(o);
-            }
-            let cfg = app_config();
-            let Some(new) = keystroke else {
-                let _ = cfg.config.save_shortcut(None);
-                settings().update(|s| {
-                    s.shortcut = None;
-                    s.note = Some("Quick access has no shortcut.".into());
-                });
-                return;
-            };
-            if register_global_shortcut(&new, open_quick).await {
+            let label = shortcut_label(&new);
+            if answer.await {
                 let _ = cfg.config.save_shortcut(Some(&new));
-                let label = shortcut_label(&new);
                 settings().update(|s| {
                     s.shortcut = Some(new);
                     s.note = Some(format!("{label} opens quick access."));
                 });
-            } else {
-                if let Some(o) = &old {
-                    let _ = register_global_shortcut(o, open_quick).await;
-                }
-                let label = shortcut_label(&new);
-                settings().update(|s| {
-                    s.note = Some(format!(
-                        "{label} is taken by another app or the system. Choose another."
-                    ))
+                return;
+            }
+            // Taken: the one before comes back.
+            if let Some(o) = old {
+                on_root(move || {
+                    drop(register_global_shortcut(&o, open_quick));
                 });
             }
+            settings().update(|s| {
+                s.note = Some(format!(
+                    "{label} is taken by another app or the system. Choose another."
+                ))
+            });
         });
     });
 }

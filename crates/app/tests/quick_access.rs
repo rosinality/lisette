@@ -167,6 +167,17 @@ fn quick_access_unlocks_searches_and_copies() {
     // The main window's search was not touched.
     assert_eq!(app.screen().input_text("id:search").unwrap(), Some(""));
 
+    // An item without the field: nothing copied, the window stays and says so.
+    clipboard.memory_replace("before");
+    open_quick(&mut app);
+    wait(&mut app, "id:quick-search");
+    app.press_key("mod+t").unwrap();
+    wait(&mut app, "text:This item has no verification code.");
+    assert!(windows(&mut app).contains(&"quick".to_owned()));
+    assert_eq!(clipboard.memory_text().as_deref(), Some("before"));
+    app.press_key("escape").unwrap();
+    app.first_render().unwrap();
+
     // Escape closes without copying.
     clipboard.memory_replace("untouched");
     open_quick(&mut app);

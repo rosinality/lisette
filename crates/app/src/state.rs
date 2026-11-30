@@ -71,6 +71,10 @@ pub struct AppConfig {
     pub biometrics: Biometrics,
     /// Give the keyboard back to the previous app after a quick-access copy.
     pub return_focus: bool,
+    /// Whether the "Show in Charlotte" setting may start the socket server
+    /// and install Charlotte's manifest (the app; tests use the handler
+    /// without either).
+    pub charlotte: bool,
 }
 
 impl AppConfig {
@@ -90,6 +94,7 @@ impl AppConfig {
             sync_interval: Duration::from_secs(15 * 60),
             biometrics: Biometrics::none(),
             return_focus: false,
+            charlotte: false,
         }
     }
 }
@@ -406,7 +411,7 @@ pub(crate) fn set_root_owner(owner: Owner) {
     STORE.with(|s| s.borrow_mut().root = Some(owner));
 }
 
-fn on_root(f: impl FnOnce()) {
+pub(crate) fn on_root(f: impl FnOnce()) {
     match STORE.with(|s| s.borrow().root) {
         Some(owner) => owner.run(f),
         None => f(),
@@ -517,15 +522,26 @@ fn category_exists(category: &Category) -> bool {
     })
 }
 
-/// The entries matching the query among all items, best first.
-pub(crate) fn search(query: &str) -> Vec<Entry> {
+/// The best `limit` entries matching the query among all items, best
+/// first.
+pub(crate) fn search_top(query: &str, limit: usize) -> Vec<Entry> {
     STORE.with(|s| {
         s.borrow()
             .vault
             .as_ref()
-            .map(|v| v.search(query).into_iter().cloned().collect())
+            .map(|v| v.search(query).into_iter().take(limit).cloned().collect())
             .unwrap_or_default()
     })
+}
+
+/// The open vault's entry `id`.
+pub(crate) fn entry(id: &str) -> Option<Entry> {
+    with_vault(|v| v.entries().iter().find(|e| e.id == id).cloned()).flatten()
+}
+
+/// The item's first website that opens in a browser, decrypted now.
+pub(crate) fn website(id: &str) -> Option<String> {
+    with_vault(|v| v.website(id)).flatten()
 }
 
 /// How many items the vault has.
@@ -695,10 +711,9 @@ pub(crate) fn totp_code(id: &str) -> Option<Code> {
     with_vault(|v| v.totp(id).ok().flatten().map(|t| t.code_now())).flatten()
 }
 
-/// Copies a field of the item, and clears the clipboard again after the
-/// configured time unless something else was copied since.
-pub(crate) fn copy(field: Field, id: &str) -> bool {
-    let value = match field {
+/// The value of a field of the item, decrypted now.
+pub(crate) fn field_value(field: Field, id: &str) -> Option<Zeroizing<String>> {
+    match field {
         Field::Username => with_vault(|v| {
             v.entries()
                 .iter()
@@ -709,8 +724,13 @@ pub(crate) fn copy(field: Field, id: &str) -> bool {
         .flatten(),
         Field::Password => password(id),
         Field::Totp => totp_code(id).map(|c| Zeroizing::new(c.code)),
-    };
-    let Some(value) = value else {
+    }
+}
+
+/// Copies a field of the item, and clears the clipboard again after the
+/// configured time unless something else was copied since.
+pub(crate) fn copy(field: Field, id: &str) -> bool {
+    let Some(value) = field_value(field, id) else {
         notify(&format!("{} is empty.", field.label()));
         return false;
     };
@@ -718,25 +738,46 @@ pub(crate) fn copy(field: Field, id: &str) -> bool {
     true
 }
 
+/// Copies a field now, for a caller that must know it is on the clipboard
+/// before it answers (Charlotte).
+pub(crate) async fn copy_now(field: Field, id: &str) -> Result<(), String> {
+    let value = field_value(field, id).ok_or_else(|| format!("{} is empty.", field.label()))?;
+    if put_on_clipboard(field.label(), value, field != Field::Username).await {
+        Ok(())
+    } else {
+        Err("Copying failed.".into())
+    }
+}
+
 /// Copies `value`. A secret is cleared from the clipboard after
 /// [`AppConfig::clipboard_clear`] (if still there) and on lock.
 pub(crate) fn copy_value(label: &'static str, value: Zeroizing<String>, secret: bool) {
+    on_root(move || {
+        spawn(async move {
+            put_on_clipboard(label, value, secret).await;
+        });
+    });
+}
+
+/// Writes `value` to the clipboard and, for a secret, starts the timer
+/// that clears it. True once it is there.
+async fn put_on_clipboard(label: &'static str, value: Zeroizing<String>, secret: bool) -> bool {
     let cfg = app_config();
+    let Some(token) = cfg.clipboard.write(value, secret).await else {
+        notify("Copying failed.");
+        return false;
+    };
+    if !secret {
+        notify(&format!("{label} copied."));
+        return true;
+    }
+    STORE.with(|s| s.borrow_mut().clip_token = Some(token));
+    let secs = cfg.clipboard_clear.as_secs();
+    notify(&format!(
+        "{label} copied. The clipboard clears in {secs} s."
+    ));
     on_root(move || {
         let task = spawn(async move {
-            let Some(token) = cfg.clipboard.write(value).await else {
-                notify("Copying failed.");
-                return;
-            };
-            if !secret {
-                notify(&format!("{label} copied."));
-                return;
-            }
-            STORE.with(|s| s.borrow_mut().clip_token = Some(token));
-            let secs = cfg.clipboard_clear.as_secs();
-            notify(&format!(
-                "{label} copied. The clipboard clears in {secs} s."
-            ));
             timer(cfg.clipboard_clear).await;
             cfg.clipboard.clear_if(token).await;
             let ours = STORE.with(|s| {
@@ -753,6 +794,7 @@ pub(crate) fn copy_value(label: &'static str, value: Zeroizing<String>, secret: 
             }
         });
     });
+    true
 }
 
 /// The generator window and what it shows. The value is a secret on
@@ -1410,11 +1452,35 @@ pub(crate) fn toggle_touch_id() {
     });
 }
 
+/// Whether Touch ID can unlock now (it is on, and the master password
+/// unlocked once since launch).
+pub(crate) fn touch_id_ready() -> bool {
+    ui().with_untracked(|u| u.page == Page::Locked && u.touch_id_on && u.password_since_launch)
+}
+
+/// Shows the main window in front, with item `id` selected when given
+/// (unless an edit is open: its draft stays as it is).
+pub(crate) fn show_item(id: Option<&str>) {
+    if let Some(id) = id
+        && !editing()
+    {
+        let at = list(&Category::All, "").iter().position(|e| e.id == id);
+        list_state().set(ListState {
+            selected: at.unwrap_or(0),
+            ..Default::default()
+        });
+    }
+    show_main();
+    if app_config().return_focus {
+        on_root(|| {
+            spawn(crate::focus::activate_self());
+        });
+    }
+}
+
 /// Unlocks with Touch ID: the prompt, then the key from the Keychain.
 pub(crate) fn unlock_touch_id() {
-    let ready =
-        ui().with_untracked(|u| u.page == Page::Locked && u.touch_id_on && u.password_since_launch);
-    if !ready {
+    if !touch_id_ready() {
         return;
     }
     let Some(offline) = STORE.with(|s| s.borrow_mut().offline.take()) else {
@@ -1492,6 +1558,8 @@ pub(crate) struct Settings {
     pub note: Option<String>,
     /// What the last auto-lock change did.
     pub auto_lock_note: Option<String>,
+    /// What the Charlotte setting did, or why it is not reachable.
+    pub charlotte_note: Option<String>,
     /// Moves on when a saved setting changes, for views that read files.
     pub version: u64,
 }

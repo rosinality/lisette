@@ -17,6 +17,7 @@ fn main() -> impl std::process::Termination {
     app.biometrics = lisette_app::biometrics::Biometrics::Native;
     app.return_focus = true;
     app.mac_idle = true;
+    app.charlotte = true;
     configure(app);
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<App>()),

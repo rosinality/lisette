@@ -41,6 +41,8 @@ pub struct Fake {
     pub prompts: usize,
     /// The stored item: account and contents.
     pub item: Option<(String, String)>,
+    /// How long a prompt takes to answer (the person reaching the sensor).
+    pub delay: std::time::Duration,
 }
 
 /// Touch ID and the place its key is kept.
@@ -98,6 +100,8 @@ impl Biometrics {
     pub fn authenticate(&self, reason: &str) -> Result<Vec<u8>, BioError> {
         match self {
             Self::Fake(f) => {
+                let delay = f.lock().unwrap().delay;
+                std::thread::sleep(delay);
                 let mut f = f.lock().unwrap();
                 if !f.available {
                     return Err(BioError::Unavailable("no Touch ID".into()));

@@ -5,6 +5,7 @@
 //! lock page, which unlocks again without the server.
 
 pub mod biometrics;
+pub mod charlotte;
 pub mod clipboard;
 mod editor;
 mod focus;
@@ -52,6 +53,9 @@ pub fn App() -> impl IntoElement {
     });
     let page = computed(move || ui().with(|u| u.page));
     effect(move || state::follow_quick(page.get()));
+    // Charlotte hears every lock, unlock and sign-out.
+    effect(move || charlotte::page_changed(page.get()));
+    charlotte::mount();
     // Quick access from the menu bar's app menu (and from the host, for
     // tests and later the tray). It has no keyboard shortcut unless one is
     // set in Settings.

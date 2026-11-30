@@ -228,6 +228,27 @@ fn decrypt_field(
     enc.decrypt_to_string(key.as_ref()).map(Some)
 }
 
+/// `uri` as a link a browser opens: http(s) as it is, a bare host with
+/// https; anything else (an app id, `file:`, `javascript:`) is not offered.
+fn launchable(uri: &str) -> Option<String> {
+    if uri.is_empty() || uri.contains(char::is_whitespace) {
+        return None;
+    }
+    let lower = uri.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return host_of(uri).map(|_| uri.to_owned());
+    }
+    // No scheme: a host, maybe with a port and path ("example.com:8443/x").
+    // Before any ':' there must be a dotted host, so "mailto:a@b.c" and
+    // "javascript:…" stay out.
+    let head = uri.split(['/', '?', '#']).next().unwrap_or("");
+    let host = head.split(':').next().unwrap_or("");
+    if uri.contains("://") || !host.contains('.') || host.contains('@') {
+        return None;
+    }
+    Some(format!("https://{uri}"))
+}
+
 fn host_of(uri: &str) -> Option<String> {
     let rest = uri.split_once("://").map(|(_, r)| r).unwrap_or(uri);
     let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
@@ -404,6 +425,19 @@ impl Vault {
         decrypt_field(item, &self.keys, &["notes"])
     }
 
+    /// The item's first website that opens in a browser (http or https; a
+    /// bare host gets https), decrypted now.
+    pub fn website(&self, id: &str) -> Option<String> {
+        let item = self.item(id)?;
+        let uris = item.get("login")?.get("uris")?.as_array()?;
+        let key = vault::item_key(item, &self.keys).ok()?;
+        uris.iter().find_map(|u| {
+            let enc = str_field(u, "uri")?.parse::<EncString>().ok()?;
+            let uri = enc.decrypt_to_string(key.as_ref()).ok()?;
+            launchable(uri.trim())
+        })
+    }
+
     /// The item's TOTP generator, decrypted now.
     pub fn totp(&self, id: &str) -> Result<Option<Totp>, Error> {
         let item = self.item(id).ok_or(Error::InvalidKey)?;
@@ -413,7 +447,38 @@ impl Vault {
 
 #[cfg(test)]
 mod tests {
-    use super::host_of;
+    use super::{host_of, launchable};
+
+    #[test]
+    fn launchable_websites() {
+        let l = |u| launchable(u);
+        assert_eq!(
+            l("https://example.com/a").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            l("HTTP://example.com").as_deref(),
+            Some("HTTP://example.com")
+        );
+        assert_eq!(l("example.com").as_deref(), Some("https://example.com"));
+        assert_eq!(
+            l("192.168.0.1:8080/x").as_deref(),
+            Some("https://192.168.0.1:8080/x")
+        );
+        for bad in [
+            "",
+            "androidapp://com.example.app",
+            "iosapp://x",
+            "javascript:alert(1)",
+            "mailto:a@b.co",
+            "file:///etc/passwd",
+            "localhost",
+            "https://",
+            "a b.com",
+        ] {
+            assert_eq!(l(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn hosts() {

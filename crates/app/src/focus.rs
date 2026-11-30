@@ -30,6 +30,14 @@ pub(crate) async fn activate(pid: i32) {
     }
 }
 
+/// Brings lisette itself to the front (after Charlotte asked to show it).
+pub(crate) async fn activate_self() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = nsh_core::prelude::run_on_main_thread(native::activate_self).await;
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod native {
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
@@ -38,6 +46,12 @@ mod native {
         let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
         let pid = front.processIdentifier();
         (pid != NSRunningApplication::currentApplication().processIdentifier()).then_some(pid)
+    }
+
+    pub(super) fn activate_self() {
+        #[allow(deprecated)]
+        NSRunningApplication::currentApplication()
+            .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
     }
 
     pub(super) fn activate(pid: i32) {

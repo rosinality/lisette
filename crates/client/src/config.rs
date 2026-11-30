@@ -238,6 +238,22 @@ impl Config {
         }
         self.write("touch-id", &text)
     }
+
+    /// Whether lisette's rows are offered to Charlotte (off unless turned on).
+    pub fn charlotte(&self) -> bool {
+        std::fs::read_to_string(self.dir.join("charlotte")).is_ok_and(|t| t.trim() == "on")
+    }
+
+    /// Turns the Charlotte integration on or off.
+    pub fn save_charlotte(&self, on: bool) -> Result<(), String> {
+        if on {
+            return self.write("charlotte", "on\n");
+        }
+        match std::fs::remove_file(self.dir.join("charlotte")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -307,6 +323,19 @@ mod tests {
             2
         );
         std::fs::remove_dir_all(c.dir()).unwrap();
+    }
+
+    #[test]
+    fn charlotte_is_off_unless_turned_on() {
+        let c = temp();
+        assert!(!c.charlotte());
+        c.save_charlotte(true).unwrap();
+        assert!(c.charlotte());
+        c.save_charlotte(false).unwrap();
+        assert!(!c.charlotte());
+        c.save_charlotte(false).unwrap();
+        std::fs::write(c.dir().join("charlotte"), "yes").unwrap();
+        assert!(!c.charlotte());
     }
 
     #[test]

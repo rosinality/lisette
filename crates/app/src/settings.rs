@@ -13,7 +13,7 @@ pub(crate) fn settings_window() -> impl IntoElement {
         .id("settings")
         .kind(WindowKind::Dialog)
         .title("lisette Settings")
-        .default_size(size(px(520.0), px(360.0)))
+        .default_size(size(px(520.0), px(460.0)))
         .open(move || settings().with(|s| s.open))
         .on_open_change(|c| {
             if !c.open {
@@ -68,6 +68,7 @@ pub(crate) fn settings_window() -> impl IntoElement {
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(auto_lock_section())
+                .child(charlotte_section())
         })
 }
 
@@ -211,5 +212,70 @@ fn auto_lock_section() -> impl IntoElement {
         .child(
             text("It also locks when the Mac sleeps, and on Lock (⌘L).")
                 .text_color(move || theme().muted_foreground),
+        )
+}
+
+/// Charlotte: lisette's rows in Charlotte's panel, off unless turned on.
+fn charlotte_section() -> impl IntoElement {
+    let on = move || {
+        settings().with(|s| s.version);
+        crate::charlotte::enabled()
+    };
+    view()
+        .gap_2()
+        .pt_3()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text("Show in Charlotte")
+                        .flex_1()
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    button()
+                        .on_press(move || crate::charlotte::set_enabled(!on()))
+                        .test_id("charlotte-toggle")
+                        .px_3()
+                        .py_1()
+                        .rounded(move || theme().radius)
+                        .border_1()
+                        .border_color(move || theme().input)
+                        .bg(move || {
+                            if on() {
+                                theme().muted
+                            } else {
+                                theme().background
+                            }
+                        })
+                        .child(
+                            text(move || if on() { "On" } else { "Off" })
+                                .text_color(move || theme().foreground),
+                        ),
+                ),
+        )
+        .child(
+            text(move || {
+                settings()
+                    .with(|s| s.charlotte_note.clone())
+                    .unwrap_or_else(|| {
+                        if on() {
+                            "On.".to_owned()
+                        } else {
+                            "Off.".to_owned()
+                        }
+                    })
+            })
+            .test_id("charlotte-note")
+            .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text(
+                "Charlotte (signed by the same developer as lisette) can then list your \
+                 items and ask lisette to copy one. Passwords never leave lisette.",
+            )
+            .text_color(move || theme().muted_foreground),
         )
 }

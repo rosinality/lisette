@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# Build target/lisette.app with the icon baked in, ad-hoc signed.
+# Build target/lisette.app with the icon baked in, signed with this Mac's
+# Apple Development identity and the hardened runtime.
 #
 #   scripts/make-bundle.sh [--install]
 #
 # The icon files are prebuilt by scripts/make-icon.sh. `--install` replaces
 # /Applications/lisette.app and refreshes Launch Services and the Dock.
 # The app links only system libraries, so nothing else is bundled.
+#
+# The signature's team is what Charlotte checks (both ways) before it talks
+# to lisette, so an ad-hoc build cannot be reached from Charlotte. Set
+# LISETTE_SIGN_IDENTITY to choose an identity (a name or SHA-1 hash);
+# LISETTE_SIGN_IDENTITY=- signs ad hoc. A new signature changes the app's
+# designated requirement: macOS asks once more before giving lisette its
+# Keychain items.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 INSTALL=0
@@ -49,7 +57,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP"
+IDENTITY="${LISETTE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning \
+  | awk '/"Apple Development: / { print $2; exit }')}"
+if [ -z "$IDENTITY" ]; then
+  echo "no Apple Development identity in the keychain; set LISETTE_SIGN_IDENTITY (- for ad hoc)" >&2
+  exit 1
+fi
+if [ "$IDENTITY" = "-" ]; then
+  echo "==> Signing ad hoc (Charlotte will not connect)"
+  codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
+else
+  echo "==> Signing with $IDENTITY (hardened runtime)"
+  codesign --force --sign "$IDENTITY" --identifier "$BUNDLE_ID" --options runtime --timestamp=none "$APP"
+fi
+codesign --verify --strict --verbose=1 "$APP"
 touch "$APP"
 echo "==> Done: $APP"
 

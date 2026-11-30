@@ -4,6 +4,8 @@
 //! quick-access window uses only this, so another client (a launcher
 //! talking over a local socket, later) can be put in its place.
 
+use lisette_client::items::Kind;
+
 use crate::state::{self, Field, Page};
 
 /// Whether the vault can be searched.
@@ -23,11 +25,27 @@ pub(crate) enum Status {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Row {
     pub id: String,
+    pub kind: Kind,
     pub name: String,
     /// The username, else the website.
     pub detail: String,
     pub has_password: bool,
+    pub has_username: bool,
     pub has_totp: bool,
+}
+
+impl Row {
+    fn of(e: lisette_client::items::Entry) -> Self {
+        Row {
+            detail: e.username.clone().or(e.host.clone()).unwrap_or_default(),
+            has_username: e.username.as_deref().is_some_and(|u| !u.is_empty()),
+            kind: e.kind,
+            id: e.id,
+            name: e.name,
+            has_password: e.has_password,
+            has_totp: e.has_totp,
+        }
+    }
 }
 
 /// How many rows a search returns.
@@ -44,17 +62,25 @@ pub(crate) fn status() -> Status {
 
 /// The best matches for `query`, empty while locked.
 pub(crate) fn search(query: &str) -> Vec<Row> {
-    state::search(query)
+    search_limit(query, MAX_ROWS)
+}
+
+/// The best `limit` matches for `query`, empty while locked.
+pub(crate) fn search_limit(query: &str, limit: usize) -> Vec<Row> {
+    state::search_top(query, limit)
         .into_iter()
-        .take(MAX_ROWS)
-        .map(|e| Row {
-            detail: e.username.clone().or(e.host.clone()).unwrap_or_default(),
-            id: e.id,
-            name: e.name,
-            has_password: e.has_password,
-            has_totp: e.has_totp,
-        })
+        .map(Row::of)
         .collect()
+}
+
+/// The item `id` as a row, if the open vault has it.
+pub(crate) fn row(id: &str) -> Option<Row> {
+    state::entry(id).map(Row::of)
+}
+
+/// The item's first website that opens in a browser.
+pub(crate) fn website(id: &str) -> Option<String> {
+    state::website(id)
 }
 
 /// Copies a field of the item (cleared again as any copy is). False when

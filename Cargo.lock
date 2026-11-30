@@ -1401,6 +1401,7 @@ dependencies = [
  "nsh-engine",
  "nsh-platform-macos",
  "nsh-testing",
+ "security-framework",
  "serde_json",
  "tiny_http",
  "tokio",

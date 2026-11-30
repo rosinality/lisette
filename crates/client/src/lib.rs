@@ -10,7 +10,9 @@ mod json;
 pub mod session;
 pub mod vault;
 
-pub use api::{Api, ApiError, Prelogin, TokenResponse, TwoFactorAnswer, TwoFactorProvider};
+pub use api::{
+    Api, ApiError, Prelogin, Refreshed, TokenResponse, TwoFactorAnswer, TwoFactorProvider,
+};
 pub use json::normalize_keys;
 
 /// Where a server's identity (login) and API services live.

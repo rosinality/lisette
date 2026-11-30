@@ -5,27 +5,37 @@
 //! thread-local [`Store`] on the engine thread; signals hold only the phase,
 //! messages and a version number that tells views the vault changed.
 //!
-//! Long work (the KDF, network) runs in [`blocking`] tasks spawned under the
-//! root owner, so closing a page never cancels them halfway.
+//! Long work (the KDF, network, the Keychain) runs in [`blocking`] tasks
+//! spawned under the root owner, so closing a page never cancels them
+//! halfway.
+//!
+//! After each unlock the vault syncs once in the background with the
+//! refresh token saved at sign-in ([`TokenStore`]). The newer sync replaces
+//! the vault only when it decrypts with the user key in hand
+//! ([`Offline::resync`]); a result that arrives after locking or signing out
+//! is dropped.
 
 use std::{
     cell::RefCell,
-    sync::{Mutex, mpsc},
+    sync::{Mutex, MutexGuard, mpsc},
     time::Duration,
 };
 
 use lisette_client::{
-    Api, Endpoints, LISETTE_MACOS, TwoFactorProvider,
+    Api, ApiError, Endpoints, LISETTE_MACOS, TwoFactorProvider,
     config::Config,
     items::{Entry, Vault},
-    session::{self, Offline, Prompts, UnlockError},
+    session::{self, Offline, Opened, Prompts, ResyncError, UnlockError},
 };
 use lisette_core::Kdf;
 use lisette_core::totp::Code;
 use nsh_core::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::clipboard::Clipboard;
+use crate::{
+    clipboard::Clipboard,
+    tokens::{TokenError, TokenStore},
+};
 
 /// Where the app signs in and keeps its settings.
 #[derive(Clone)]
@@ -42,11 +52,14 @@ pub struct AppConfig {
     pub clipboard_clear: Duration,
     /// How long without keyboard or mouse use before the vault locks.
     pub auto_lock: Duration,
+    /// Where the refresh token is kept.
+    pub tokens: TokenStore,
 }
 
 impl AppConfig {
     /// The defaults: the system clipboard cleared after 30 s, auto-lock
-    /// after 10 minutes.
+    /// after 10 minutes, and the refresh token in memory only (the app
+    /// chooses the Keychain; tests never touch it).
     pub fn new(endpoints: Endpoints, server: &'static str, config: Config) -> Self {
         Self {
             endpoints,
@@ -55,11 +68,22 @@ impl AppConfig {
             clipboard: Clipboard::Native,
             clipboard_clear: Duration::from_secs(30),
             auto_lock: Duration::from_secs(10 * 60),
+            tokens: TokenStore::memory(),
         }
     }
 }
 
 static APP_CONFIG: Mutex<Option<AppConfig>> = Mutex::new(None);
+
+/// The session's generation. Signing in or out moves it on, under this lock,
+/// before touching the stored token; a sync worker writes or deletes the
+/// token only under the lock and only if the generation is still the one it
+/// started in. So a late worker never brings back a token after sign-out.
+static SESSION: Mutex<u64> = Mutex::new(0);
+
+fn session_lock() -> MutexGuard<'static, u64> {
+    SESSION.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Sets where the app signs in. Call before the app starts.
 pub fn configure(config: AppConfig) {
@@ -99,6 +123,9 @@ pub(crate) struct Ui {
     pub notice: Option<String>,
     /// When the vault in hand was synced (Unix seconds), for "synced 3 h ago".
     pub synced_at: Option<u64>,
+    /// The background sync's state, when there is something to say
+    /// ("syncing…", why it did not sync).
+    pub sync_note: Option<String>,
 }
 
 /// "just now", "5 min ago", "3 h ago", "2 days ago".
@@ -178,6 +205,9 @@ struct Store {
     /// Auto-lock: ticks since the last keyboard or mouse use, and the ticker.
     idle_ticks: u32,
     idle_task: Option<Spawned<()>>,
+    /// Moves on at every lock and sign-out: a sync result from an earlier
+    /// generation is dropped.
+    sync_gen: u64,
 }
 
 thread_local! {
@@ -504,8 +534,28 @@ pub(crate) fn sign_in(email: String, kdf: Option<Kdf>) {
                     msg: msg_tx,
                     codes: code_rx,
                 };
-                let (vault, offline, d) =
-                    session::open(&api, &email, &password, kdf, &mut prompts).map_err(|e| e.0)?;
+                let Opened {
+                    vault,
+                    offline,
+                    diagnosis: d,
+                    refresh_token,
+                } = session::open(&api, &email, &password, kdf, &mut prompts).map_err(|e| e.0)?;
+                // The session for background sync. A new sign-in starts a new
+                // generation, so a sync still running for the old one cannot
+                // overwrite or delete this token.
+                {
+                    let mut generation = session_lock();
+                    *generation += 1;
+                    let account = TokenStore::account(cfg.server, &email);
+                    match &refresh_token {
+                        Some(t) => {
+                            let _ = cfg.tokens.set(&account, t);
+                        }
+                        None => {
+                            let _ = cfg.tokens.delete(&account);
+                        }
+                    }
+                }
                 // Remember what worked. Failures here do not stop the sign-in.
                 if let (Some(true), Some(k)) = (d.kdf_matches_login, d.login_kdf) {
                     let _ = cfg.config.save_kdf(cfg.server, &email, k);
@@ -521,7 +571,10 @@ pub(crate) fn sign_in(email: String, kdf: Option<Kdf>) {
             match result {
                 Ok(Ok((vault, offline))) => {
                     let synced_at = offline.synced_at();
-                    ui().update(|u| u.synced_at = Some(synced_at));
+                    ui().update(|u| {
+                        u.synced_at = Some(synced_at);
+                        u.sync_note = None;
+                    });
                     opened(vault, Some(offline));
                 }
                 Ok(Err(e)) => fail(Page::SignIn, e),
@@ -570,6 +623,7 @@ pub(crate) fn unlock() {
                 Ok((offline, Ok(vault))) => {
                     STORE.with(|s| s.borrow_mut().offline = Some(offline));
                     opened(vault, None);
+                    start_sync();
                 }
                 Ok((offline, Err(e))) => {
                     STORE.with(|s| s.borrow_mut().offline = Some(offline));
@@ -596,6 +650,7 @@ pub(crate) fn lock() {
     STORE.with(|s| {
         let mut s = s.borrow_mut();
         s.vault = None;
+        s.sync_gen += 1;
         if let Some(t) = s.idle_task.take() {
             t.cancel();
         }
@@ -603,6 +658,7 @@ pub(crate) fn lock() {
     clear_clipboard_now();
     list_state().set(ListState::default());
     ui().update(|u| {
+        u.sync_note = None;
         u.page = Page::Locked;
         u.error = None;
         u.notice = None;
@@ -616,6 +672,7 @@ pub(crate) fn sign_out() {
         let mut s = s.borrow_mut();
         s.vault = None;
         s.offline = None;
+        s.sync_gen += 1;
         // Signing out forgets the cached vault too.
         let _ = app_config().config.remove_cache();
         if let Some(t) = s.idle_task.take() {
@@ -623,10 +680,153 @@ pub(crate) fn sign_out() {
         }
     });
     clear_clipboard_now();
+    // And the saved session, off the UI thread: the Keychain may prompt.
+    let cfg = app_config();
+    let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));
+    on_root(move || {
+        spawn(async move {
+            let _ = blocking(move || {
+                let mut generation = session_lock();
+                *generation += 1;
+                cfg.tokens.delete(&account)
+            })
+            .await;
+        });
+    });
     list_state().set(ListState::default());
     ui().update(|u| {
+        u.sync_note = None;
         u.page = Page::SignIn;
         u.error = None;
         u.version += 1;
     });
+}
+
+/// Why a background sync did not happen.
+enum SyncFail {
+    /// No session saved (signed in before sync came in, or the Keychain
+    /// item was removed).
+    NoSession,
+    /// The server refused the saved session; it was deleted.
+    Expired,
+    /// Anything else (offline, server error, Keychain denied): the session
+    /// is kept for next time.
+    Other(String),
+}
+
+/// The network half of a sync, run off the UI thread: the saved refresh
+/// token, a new access token (keeping a rotated refresh token), the sync.
+fn fetch_sync(cfg: &AppConfig, account: &str) -> Result<serde_json::Value, SyncFail> {
+    let generation = *session_lock();
+    let token = match cfg.tokens.get(account) {
+        Ok(t) => t,
+        Err(TokenError::NotFound) => return Err(SyncFail::NoSession),
+        Err(TokenError::Unavailable(e)) => return Err(SyncFail::Other(e)),
+    };
+    let device = cfg.config.device_id().map_err(SyncFail::Other)?;
+    let api = Api::new(cfg.endpoints.clone(), LISETTE_MACOS, device);
+    let fresh = match api.refresh(&token) {
+        Ok(r) => r,
+        Err(ApiError::SessionExpired) => {
+            let current = session_lock();
+            if *current == generation {
+                let _ = cfg.tokens.delete(account);
+            }
+            return Err(SyncFail::Expired);
+        }
+        Err(e) => return Err(SyncFail::Other(e.to_string())),
+    };
+    if let Some(rotated) = &fresh.refresh_token
+        && rotated.as_str() != token.as_str()
+    {
+        let current = session_lock();
+        if *current != generation {
+            return Err(SyncFail::Other("signed out".into()));
+        }
+        cfg.tokens
+            .set(account, rotated)
+            .map_err(|e| SyncFail::Other(format!("saving the session: {e}")))?;
+    }
+    api.sync(&fresh.access_token)
+        .map_err(|e| SyncFail::Other(e.to_string()))
+}
+
+/// Syncs once in the background, after an unlock.
+fn start_sync() {
+    let cfg = app_config();
+    let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));
+    let generation = STORE.with(|s| s.borrow().sync_gen);
+    ui().update(|u| u.sync_note = Some("syncing…".into()));
+    on_root(move || {
+        spawn(async move {
+            let result = blocking(move || fetch_sync(&cfg, &account)).await;
+            let current = STORE.with(|s| s.borrow().sync_gen) == generation
+                && ui().with_untracked(|u| u.page) == Page::Vault;
+            if !current {
+                return;
+            }
+            let note = match result {
+                Ok(Ok(sync)) => apply_sync(&sync),
+                Ok(Err(SyncFail::NoSession)) => {
+                    Some("not syncing: sign out and in once to turn sync on".to_owned())
+                }
+                Ok(Err(SyncFail::Expired)) => {
+                    Some("not syncing: the session expired; sign out and in again".to_owned())
+                }
+                Ok(Err(SyncFail::Other(e))) => Some(format!("not synced: {e}")),
+                Err(_) => Some("not synced: the sync stopped unexpectedly".to_owned()),
+            };
+            ui().update(|u| u.sync_note = note);
+        });
+    });
+}
+
+/// Puts a newer sync in place of the vault, keeping the query and the
+/// selected item. Returns a note when it was not taken.
+fn apply_sync(sync: &serde_json::Value) -> Option<String> {
+    let before = list_state().with_untracked(|l| l.clone());
+    let selected_id = search(&before.query)
+        .get(before.selected)
+        .map(|e| e.id.clone());
+    let taken = STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        let (Some(vault), Some(offline)) = (s.vault.as_ref(), s.offline.as_ref()) else {
+            return Err(None);
+        };
+        let (vault, offline) = offline.resync(vault, sync).map_err(|e| {
+            Some(match e {
+                ResyncError::KeysChanged => {
+                    "not synced: the master password or keys changed; sign out and in again"
+                        .to_owned()
+                }
+                e => format!("not synced: {e}"),
+            })
+        })?;
+        s.vault = Some(vault);
+        s.offline = Some(offline);
+        Ok(())
+    });
+    if let Err(note) = taken {
+        return note;
+    }
+    let cfg = app_config();
+    let email = draft().with_untracked(|d| d.email.clone());
+    let (cache, synced_at) = STORE.with(|s| {
+        let s = s.borrow();
+        let o = s.offline.as_ref().expect("just set");
+        (o.to_cache(cfg.server, &email), o.synced_at())
+    });
+    let _ = cfg.config.save_cache(&cache);
+    let rows = search(&before.query);
+    let selected = selected_id
+        .and_then(|id| rows.iter().position(|e| e.id == id))
+        .unwrap_or_else(|| before.selected.min(rows.len().saturating_sub(1)));
+    batch(|| {
+        list_state().update(|l| l.selected = selected);
+        ui().update(|u| {
+            u.version += 1;
+            u.synced_at = Some(synced_at);
+        });
+    });
+    None
 }

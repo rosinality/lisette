@@ -229,7 +229,7 @@ fn empty_password_is_refused_before_any_request() {
 /// `kdf` and a null salt, as bitwarden.com sends it.
 fn token_with_unlock_kdf(f: &HashMap<String, String>, kdf: serde_json::Value) -> &'static str {
     leak(json!({
-        "access_token": "tok", "Key": f["v1.protected_user_key"],
+        "access_token": "tok", "refresh_token": "refresh-1", "Key": f["v1.protected_user_key"],
         "UserDecryptionOptions": { "MasterPasswordUnlock": {
             "Kdf": kdf, "MasterKeyEncryptedUserKey": f["v1.protected_user_key"], "Salt": null,
         }},
@@ -377,7 +377,7 @@ fn offline_unlock_after_login_needs_no_server() {
     let given = Some(Kdf::Pbkdf2 {
         iterations: 600_000,
     });
-    let (vault, offline, _) = session::open(
+    let session::Opened { vault, offline, .. } = session::open(
         &api,
         EMAIL,
         &Zeroizing::new(PASSWORD.into()),
@@ -412,7 +412,7 @@ fn sealed_cache_round_trip() {
     let given = Some(Kdf::Pbkdf2 {
         iterations: 600_000,
     });
-    let (_, offline, _) = session::open(
+    let session::Opened { offline, .. } = session::open(
         &api,
         EMAIL,
         &Zeroizing::new(PASSWORD.into()),
@@ -456,4 +456,93 @@ fn sealed_cache_round_trip() {
     if let Ok((t, _, _)) = session::Offline::from_cache(&tampered) {
         assert!(t.unlock(&Zeroizing::new(PASSWORD.into())).is_err());
     }
+}
+
+fn open_sample(f: &HashMap<String, String>) -> session::Opened {
+    let token = token_with_unlock_kdf(f, json!({ "KdfType": 0, "Iterations": 600000 }));
+    let (ep, _) = fake_server(vec![(200, token, None), (200, sample_sync(f), None)]);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-00000000000b".into(),
+    );
+    session::open(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        Some(Kdf::Pbkdf2 {
+            iterations: 600_000,
+        }),
+        &mut Scripted::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn sign_in_hands_over_the_refresh_token_but_never_in_the_diagnosis() {
+    let f = fixtures();
+    let opened = open_sample(&f);
+    assert_eq!(
+        opened.refresh_token.as_deref().map(String::as_str),
+        Some("refresh-1")
+    );
+    assert!(!format!("{:?}", opened.diagnosis).contains("refresh-1"));
+}
+
+#[test]
+fn resync_takes_a_newer_sync_of_the_same_account() {
+    let f = fixtures();
+    let session::Opened { vault, offline, .. } = open_sample(&f);
+    let newer: serde_json::Value = json!({
+        "profile": { "key": f["v1.protected_user_key"], "privateKey": f["v1.private_key"] },
+        "ciphers": [
+            { "id": "a", "type": 1, "name": f["user_item.name"] },
+            { "id": "b", "type": 2, "name": f["user_item.name"] },
+        ],
+    });
+    let (v2, sealed) = offline.resync(&vault, &newer).unwrap();
+    assert_eq!(v2.entries().len(), 2);
+    assert!(sealed.synced_at() >= offline.synced_at());
+    // The re-sealed vault still unlocks with the same password, offline.
+    let again = sealed.unlock(&Zeroizing::new(PASSWORD.into())).unwrap();
+    assert_eq!(again.entries().len(), 2);
+    assert_eq!(sealed.kdf(), offline.kdf());
+}
+
+#[test]
+fn resync_refuses_changed_keys_and_undecryptable_syncs() {
+    let f = fixtures();
+    let session::Opened { vault, offline, .. } = open_sample(&f);
+    // Another wrapped user key: a new master password or KDF elsewhere.
+    let rewrapped = json!({
+        "profile": { "key": f["legacy.protected_user_key"], "privateKey": f["v1.private_key"] },
+        "ciphers": [],
+    });
+    assert_eq!(
+        offline.resync(&vault, &rewrapped).err(),
+        Some(session::ResyncError::KeysChanged)
+    );
+    let missing = json!({ "profile": {}, "ciphers": [] });
+    assert_eq!(
+        offline.resync(&vault, &missing).err(),
+        Some(session::ResyncError::KeysChanged)
+    );
+    // Same wrapped key, but a private key from another account.
+    let foreign_private = json!({
+        "profile": { "key": f["v1.protected_user_key"], "privateKey": f["legacy.private_key"] },
+        "ciphers": [],
+    });
+    assert!(matches!(
+        offline.resync(&vault, &foreign_private),
+        Err(session::ResyncError::Undecryptable(_))
+    ));
+    // An own item that does not open.
+    let bad_item = json!({
+        "profile": { "key": f["v1.protected_user_key"], "privateKey": f["v1.private_key"] },
+        "ciphers": [{ "id": "x", "type": 1, "name": f["org_item.name"] }],
+    });
+    assert!(matches!(
+        offline.resync(&vault, &bad_item),
+        Err(session::ResyncError::Undecryptable(_))
+    ));
 }

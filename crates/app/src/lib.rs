@@ -6,6 +6,7 @@
 
 pub mod clipboard;
 mod state;
+pub mod tokens;
 
 use lisette_core::Kdf;
 use nsh_base::{button, input, theme};
@@ -339,6 +340,16 @@ fn vault_page() -> impl IntoElement {
                             .px_3()
                             .pb_1(),
                         )
+                        .child(when(
+                            move || ui().with(|u| u.sync_note.is_some()),
+                            move || {
+                                text(move || ui().with(|u| u.sync_note.clone().unwrap_or_default()))
+                                    .test_id("sync-note")
+                                    .text_color(move || theme().muted_foreground)
+                                    .px_3()
+                                    .pb_1()
+                            },
+                        ))
                         .child(
                             virtual_list(count, move |at: Position| row(at, rows))
                                 .keys(move || {

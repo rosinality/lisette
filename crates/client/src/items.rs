@@ -192,6 +192,11 @@ impl Vault {
         }
     }
 
+    /// The user key the vault was opened with.
+    pub(crate) fn user_key(&self) -> &lisette_core::SymmetricKey {
+        &self.keys.user
+    }
+
     /// All entries, in display order.
     pub fn entries(&self) -> &[Entry] {
         &self.entries

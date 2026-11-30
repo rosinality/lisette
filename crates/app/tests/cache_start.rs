@@ -73,7 +73,7 @@ fn opens_locked_from_the_cache_and_unlocks_offline() {
     let kdf = Some(Kdf::Pbkdf2 {
         iterations: 600_000,
     });
-    let (_, offline, _) = session::open(
+    let session::Opened { offline, .. } = session::open(
         &api,
         "test@bitwarden.com",
         &Zeroizing::new("asdfasdfasdf".into()),
@@ -108,6 +108,10 @@ fn opens_locked_from_the_cache_and_unlocks_offline() {
     app.submit("id:password").unwrap();
     app.wait_for("text:2 of 2 items · synced just now").unwrap();
     assert!(app.screen().shows("Test item"));
+    // No session was saved (the cache came from elsewhere), so no sync: the
+    // app says how to turn it on, and makes no request at all.
+    app.wait_for("text:not syncing: sign out and in once to turn sync on")
+        .unwrap();
     assert!(seen.lock().unwrap().is_empty(), "no request at all");
 
     // Signing out deletes the cache, and the form keeps the email.

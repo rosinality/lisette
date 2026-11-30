@@ -78,23 +78,53 @@ pub fn diagnose(
     kdf: Option<Kdf>,
     prompts: &mut dyn Prompts,
 ) -> Result<Diagnosis, Box<(String, Diagnosis)>> {
-    let (mut d, sync, keys, _) = login_and_sync(api, email, password, kdf, prompts)?;
+    let (mut d, sync, keys, _, _) = login_and_sync(api, email, password, kdf, prompts)?;
     vault::check_items(&sync, &keys, &mut d.report);
     Ok(d)
 }
 
-/// Logs in and syncs like [`diagnose`], and returns the unlocked vault for
-/// the app, what it takes to unlock again without the server, and the
-/// facts about the login (to save confirmed KDF settings).
+/// What a sign-in gives the app.
+pub struct Opened {
+    /// The unlocked vault.
+    pub vault: Vault,
+    /// What it takes to unlock again without the server.
+    pub offline: Offline,
+    /// The facts about the login (to save confirmed KDF settings).
+    pub diagnosis: Diagnosis,
+    /// The refresh token, to sync later without the password. Kept out of
+    /// [`Diagnosis`], which is safe to share.
+    pub refresh_token: Option<Zeroizing<String>>,
+}
+
+/// Logs in and syncs like [`diagnose`], and returns what the app keeps.
 pub fn open(
     api: &Api,
     email: &str,
     password: &Zeroizing<String>,
     kdf: Option<Kdf>,
     prompts: &mut dyn Prompts,
-) -> Result<(Vault, Offline, Diagnosis), Box<(String, Diagnosis)>> {
-    let (d, sync, keys, offline) = login_and_sync(api, email, password, kdf, prompts)?;
-    Ok((Vault::open(&sync, keys), offline, d))
+) -> Result<Opened, Box<(String, Diagnosis)>> {
+    let (diagnosis, sync, keys, offline, refresh_token) =
+        login_and_sync(api, email, password, kdf, prompts)?;
+    Ok(Opened {
+        vault: Vault::open(&sync, keys),
+        offline,
+        diagnosis,
+        refresh_token,
+    })
+}
+
+/// Why a newer sync was not taken in place of the vault in hand.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResyncError {
+    /// The account's wrapped user key changed (a new master password or KDF
+    /// settings, or a key rotation): it cannot be checked without the
+    /// master password, so only a new sign-in may take it.
+    #[error("the account's keys changed since sign-in; sign in again")]
+    KeysChanged,
+    /// The sync does not decrypt with the user key in hand.
+    #[error("the new sync does not decrypt with this vault's key ({0})")]
+    Undecryptable(&'static str),
 }
 
 /// What a locked app keeps, in memory and in the cache file, to unlock again
@@ -206,6 +236,60 @@ impl Offline {
         ))
     }
 
+    /// Takes a newer sync of the same account, for the vault `current` that
+    /// was opened from this one. The sync must carry the same wrapped user
+    /// key, and its private key and the user's own items must decrypt with
+    /// the user key in hand; otherwise nothing changes. The wrapped key, KDF
+    /// settings and salt are kept as they are: only a sign-in, which can
+    /// check them, replaces them. Returns the new vault and the new sealed
+    /// vault.
+    pub fn resync(
+        &self,
+        current: &Vault,
+        sync: &serde_json::Value,
+    ) -> Result<(Vault, Offline), ResyncError> {
+        let profile = sync
+            .get("profile")
+            .ok_or(ResyncError::Undecryptable("no profile"))?;
+        if profile.get("key").and_then(|k| k.as_str()) != Some(self.wrapped_user_key.as_str()) {
+            return Err(ResyncError::KeysChanged);
+        }
+        let user = SymmetricKey::from_bytes(&current.user_key().to_bytes())
+            .map_err(|_| ResyncError::Undecryptable("user key"))?;
+        let mut report = Report::default();
+        let keys = vault::keys_from_user_key(user, profile, &mut report);
+        let has_private = profile
+            .get("accountKeys")
+            .and_then(|a| a.get("publicKeyEncryptionKeyPair"))
+            .and_then(|p| p.get("wrappedPrivateKey"))
+            .or_else(|| profile.get("privateKey"))
+            .is_some_and(|v| v.is_string());
+        if has_private && !report.private_key_ok {
+            return Err(ResyncError::Undecryptable("private key"));
+        }
+        // The user's own items must all open; organization items may fail
+        // as they may at sign-in (a key not yet shared, say).
+        let own_items_ok = sync
+            .get("ciphers")
+            .and_then(|c| c.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|c| c.get("organizationId").is_none_or(|o| o.is_null()))
+            .all(|c| vault::decrypt_item_name(c, &keys).is_ok());
+        if !own_items_ok {
+            return Err(ResyncError::Undecryptable("items"));
+        }
+        let offline = Offline::seal(
+            sync,
+            &keys.user,
+            self.wrapped_user_key.clone(),
+            self.kdf,
+            self.salt.clone(),
+        )
+        .map_err(|_| ResyncError::Undecryptable("sealing"))?;
+        Ok((Vault::open(sync, keys), offline))
+    }
+
     /// Unlocks with the master password alone: derives the master key and
     /// unwraps the keys locally. Sends nothing anywhere.
     pub fn unlock(&self, password: &Zeroizing<String>) -> Result<Vault, UnlockError> {
@@ -236,8 +320,16 @@ impl Offline {
     }
 }
 
-type LoginResult =
-    Result<(Diagnosis, serde_json::Value, vault::Keys, Offline), Box<(String, Diagnosis)>>;
+type LoginResult = Result<
+    (
+        Diagnosis,
+        serde_json::Value,
+        vault::Keys,
+        Offline,
+        Option<Zeroizing<String>>,
+    ),
+    Box<(String, Diagnosis)>,
+>;
 
 fn login_and_sync(
     api: &Api,
@@ -400,7 +492,21 @@ fn login_and_sync(
         }
         Err(e) => return Err(fail(format!("unlocking the user key: {e}"), &d)),
     };
+    // Keep the sync profile's copy of the wrapped key when it holds the same
+    // user key: later syncs are compared with it (Offline::resync).
+    let profile_key = profile.get("key").and_then(|k| k.as_str());
+    let wrapped = match profile_key {
+        Some(pk) if pk != wrapped => {
+            let same = pk
+                .parse::<EncString>()
+                .and_then(|e| lisette_core::unlock::decrypt_user_key(&e, &master_key))
+                .is_ok_and(|k| k.to_bytes() == keys.user.to_bytes());
+            if same { pk } else { wrapped }
+        }
+        _ => wrapped,
+    };
     let offline = Offline::seal(&sync, &keys.user, wrapped.to_owned(), kdf, salt)
         .map_err(|e| fail(format!("sealing the vault: {e}"), &d))?;
-    Ok((d, sync, keys, offline))
+    let refresh_token = token.refresh_token;
+    Ok((d, sync, keys, offline, refresh_token))
 }

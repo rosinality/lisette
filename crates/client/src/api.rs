@@ -1,5 +1,5 @@
 //! Bitwarden's HTTP API: prelogin, the password grant and its challenges,
-//! and sync.
+//! the refresh grant, and sync.
 //!
 //! Request shapes follow bitwarden/sdk-internal `bitwarden-auth`
 //! (`login_api_request.rs`, `send_login_request.rs`, `password_prelogin.rs`)
@@ -45,6 +45,10 @@ pub enum ApiError {
     /// The access token expired or was revoked.
     #[error("not authorized (token expired or revoked)")]
     Unauthorized,
+    /// The refresh token was refused (`invalid_grant`): it expired, was
+    /// revoked, or the device was signed out. Only a new sign-in helps.
+    #[error("the saved session has expired; sign in again")]
+    SessionExpired,
     /// The server answered with a redirect, which is never followed: it
     /// could send credentials to another host.
     #[error("server answered with a redirect, which lisette does not follow")]
@@ -133,6 +137,9 @@ pub struct TwoFactorAnswer {
 pub struct TokenResponse {
     /// Bearer token for the API.
     pub access_token: Zeroizing<String>,
+    /// Token to get new access tokens later without the password (asked for
+    /// with the `offline_access` scope).
+    pub refresh_token: Option<Zeroizing<String>>,
     /// The user key wrapped with the master key (type 0 or 2 string).
     pub master_key_wrapped_user_key: Option<String>,
     /// `accountKeys` as the server sent it (key names normalized).
@@ -148,6 +155,21 @@ pub struct TokenResponse {
 impl std::fmt::Debug for TokenResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("TokenResponse(..)")
+    }
+}
+
+/// What the refresh grant returns.
+pub struct Refreshed {
+    /// A new bearer token for the API.
+    pub access_token: Zeroizing<String>,
+    /// A new refresh token when the server rotates it; keep it in place of
+    /// the old one.
+    pub refresh_token: Option<Zeroizing<String>>,
+}
+
+impl std::fmt::Debug for Refreshed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Refreshed(..)")
     }
 }
 
@@ -297,6 +319,40 @@ impl Api {
                 two_factor.is_some(),
                 new_device_code.is_some(),
             )),
+        }
+    }
+
+    /// The refresh grant: a new access token from a refresh token, as the
+    /// official clients ask for it (`grant_type`, `client_id`,
+    /// `refresh_token`). Only a 400 `invalid_grant` is
+    /// [`ApiError::SessionExpired`]; anything else leaves the refresh token
+    /// worth keeping.
+    pub fn refresh(&self, refresh_token: &str) -> Result<Refreshed, ApiError> {
+        let url = format!("{}/connect/token", self.endpoints.identity);
+        let resp = self
+            .with_headers(self.agent.post(&url))
+            .header("Cache-Control", "no-store")
+            .header("Pragma", "no-cache")
+            .send_form([
+                ("grant_type", "refresh_token"),
+                ("client_id", self.identity.client_id),
+                ("refresh_token", refresh_token),
+            ]);
+        match read(resp)? {
+            (200..=299, v) => {
+                let access =
+                    str_field(&v, "access_token").ok_or(ApiError::Protocol("no access token"))?;
+                Ok(Refreshed {
+                    access_token: Zeroizing::new(access.to_owned()),
+                    refresh_token: str_field(&v, "refresh_token")
+                        .filter(|t| !t.is_empty())
+                        .map(|t| Zeroizing::new(t.to_owned())),
+                })
+            }
+            (400, v) if oauth_code(&v).as_deref() == Some("invalid_grant") => {
+                Err(ApiError::SessionExpired)
+            }
+            (status, v) => Err(status_error(status, &v)),
         }
     }
 
@@ -507,6 +563,9 @@ fn parse_token(v: &Value) -> Result<TokenResponse, ApiError> {
     });
     Ok(TokenResponse {
         access_token: Zeroizing::new(access_token.to_owned()),
+        refresh_token: str_field(v, "refresh_token")
+            .filter(|t| !t.is_empty())
+            .map(|t| Zeroizing::new(t.to_owned())),
         master_key_wrapped_user_key: wrapped.map(str::to_owned),
         account_keys: v.get("accountKeys").filter(|k| !k.is_null()).cloned(),
         wrapped_key_source: source,

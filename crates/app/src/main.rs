@@ -12,7 +12,9 @@ fn main() -> impl std::process::Termination {
             std::process::exit(1);
         }
     };
-    configure(AppConfig::new(Endpoints::bitwarden_us(), "us", config));
+    let mut app = AppConfig::new(Endpoints::bitwarden_us(), "us", config);
+    app.tokens = lisette_app::tokens::TokenStore::Keychain;
+    configure(app);
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<App>()),
         platform::AppOptions {

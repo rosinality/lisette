@@ -269,3 +269,52 @@ fn unreachable_server_says_so_plainly() {
     assert!(matches!(e, ApiError::Network(_)), "{e:?}");
     assert!(e.to_string().starts_with("cannot reach the server"), "{e}");
 }
+
+#[test]
+fn refresh_sends_the_grant_and_reads_a_rotated_token() {
+    let (ep, seen) = fake_server(vec![
+        (
+            200,
+            r#"{"access_token":"tok-new","refresh_token":"ref-2","expires_in":3600}"#,
+            None,
+        ),
+        (200, r#"{"access_token":"tok-3"}"#, None),
+    ]);
+    let api = api(ep);
+    let r = api.refresh("ref-1").unwrap();
+    assert_eq!(r.access_token.as_str(), "tok-new");
+    assert_eq!(
+        r.refresh_token.as_deref().map(String::as_str),
+        Some("ref-2")
+    );
+    assert!(!format!("{r:?}").contains("tok-new"));
+    // A server that does not rotate: no new refresh token.
+    assert!(api.refresh("ref-2").unwrap().refresh_token.is_none());
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].path, "/identity/connect/token");
+    assert_eq!(
+        seen[0].body,
+        "grant_type=refresh_token&client_id=desktop&refresh_token=ref-1"
+    );
+}
+
+#[test]
+fn only_invalid_grant_means_the_session_expired() {
+    let (ep, _) = fake_server(vec![
+        (400, r#"{"error":"invalid_grant"}"#, None),
+        (400, r#"{"error":"invalid_request"}"#, None),
+        (500, "oops", None),
+        (429, "", None),
+    ]);
+    let api = api(ep);
+    assert_eq!(
+        api.refresh("secret-refresh").unwrap_err(),
+        ApiError::SessionExpired
+    );
+    for _ in 0..3 {
+        let e = api.refresh("secret-refresh").unwrap_err();
+        assert!(matches!(e, ApiError::Status { .. }), "{e:?}");
+        assert!(!e.to_string().contains("secret-refresh"));
+    }
+}

@@ -728,10 +728,19 @@ fn fetch_sync(cfg: &AppConfig, account: &str) -> Result<serde_json::Value, SyncF
     let fresh = match api.refresh(&token) {
         Ok(r) => r,
         Err(ApiError::SessionExpired) => {
+            // Delete only the token that was refused: another sync (after a
+            // quick lock and unlock) may have saved a rotated one meanwhile.
             let current = session_lock();
-            if *current == generation {
-                let _ = cfg.tokens.delete(account);
+            let still_ours = cfg
+                .tokens
+                .get(account)
+                .is_ok_and(|t| t.as_str() == token.as_str());
+            if *current != generation || !still_ours {
+                return Err(SyncFail::Other(
+                    "the server refused an older session".into(),
+                ));
             }
+            let _ = cfg.tokens.delete(account);
             return Err(SyncFail::Expired);
         }
         Err(e) => return Err(SyncFail::Other(e.to_string())),

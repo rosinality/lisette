@@ -48,6 +48,15 @@ fn off_thread<T: Send + 'static>(app: &mut Headless, f: impl FnOnce() -> T + Sen
     }
 }
 
+/// Pumps the app for `d`.
+fn idle_pump(app: &mut Headless, d: Duration) {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
+        app.first_render().unwrap();
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Pumps the app until `ok`.
 fn pump_until(app: &mut Headless, what: &str, ok: impl Fn() -> bool) {
     let until = Instant::now() + Duration::from_secs(10);
@@ -131,6 +140,9 @@ fn socket_manifest_pushes_and_off() {
     pump_until(&mut app, "ready pushed", || {
         pushes.lock().unwrap().last() == Some(&Status::Ready)
     });
+    // One push per change: notices and the sync time push nothing more.
+    idle_pump(&mut app, Duration::from_millis(500));
+    assert_eq!(*pushes.lock().unwrap(), [Status::Ready]);
     let c = client.clone();
     let rows = off_thread(&mut app, move || c.search("mail", T)).unwrap();
     assert_eq!(rows[0].id, "mail");
@@ -149,6 +161,8 @@ fn socket_manifest_pushes_and_off() {
     pump_until(&mut app, "locked pushed", || {
         pushes.lock().unwrap().last() == Some(&Status::Locked)
     });
+    idle_pump(&mut app, Duration::from_millis(300));
+    assert_eq!(*pushes.lock().unwrap(), [Status::Ready, Status::Locked]);
 
     // A Touch ID unlock that fails ends locked, as it began: pushed anyway.
     let before = pushes.lock().unwrap().len();
@@ -161,6 +175,9 @@ fn socket_manifest_pushes_and_off() {
         let p = pushes.lock().unwrap();
         p.len() > before && p.last() == Some(&Status::Locked)
     });
+    // Once, at the end: nothing as it started.
+    idle_pump(&mut app, Duration::from_millis(300));
+    assert_eq!(pushes.lock().unwrap().len(), before + 1);
 
     // Off: the socket and the manifest go, and the connection closes.
     app.press_key("mod+,").unwrap();

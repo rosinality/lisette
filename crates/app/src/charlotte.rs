@@ -319,10 +319,16 @@ fn push(status: Status) {
 /// The page changed: a settled one (locked, open, signed out) is pushed,
 /// even when it is the status Charlotte last heard (an unlock that failed
 /// ends locked, as it began).
+/// Runs in an effect on the page alone: it must read no other signal (a
+/// tracked read of `ui()` would push again on every notice or sync).
 pub(crate) fn page_changed(page: Page) {
-    if matches!(page, Page::SignIn | Page::Locked | Page::Vault) {
-        push(status());
-    }
+    let status = match page {
+        Page::SignIn => Status::SignedOut,
+        Page::Locked => Status::Locked,
+        Page::Vault => Status::Ready,
+        Page::Working | Page::Code => return,
+    };
+    push(status);
 }
 
 fn manifest() -> Manifest {

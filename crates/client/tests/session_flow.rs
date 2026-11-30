@@ -546,3 +546,18 @@ fn resync_refuses_changed_keys_and_undecryptable_syncs() {
         Err(session::ResyncError::Undecryptable(_))
     ));
 }
+
+#[test]
+fn unlock_with_the_user_key_alone() {
+    let f = fixtures();
+    let session::Opened { vault, offline, .. } = open_sample(&f);
+    let key = vault.user_key_bytes();
+    drop(vault);
+    let again = offline.unlock_with_user_key(&key).unwrap();
+    assert_eq!(again.entries()[0].name, "234234");
+    // Another key of the right length does not open it.
+    let mut wrong = key.to_vec();
+    wrong[0] ^= 1;
+    assert!(offline.unlock_with_user_key(&wrong).is_err());
+    assert!(offline.unlock_with_user_key(b"short").is_err());
+}

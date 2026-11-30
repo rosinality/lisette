@@ -4,6 +4,7 @@
 //! two-step or new-device checks, the vault (search, list, details), and the
 //! lock page, which unlocks again without the server.
 
+pub mod biometrics;
 pub mod clipboard;
 mod state;
 pub mod tokens;
@@ -230,8 +231,16 @@ fn locked_page() -> impl IntoElement {
                     .flex_row()
                     .gap_2()
                     .child(primary_button("Unlock", state::unlock))
+                    .child(when(
+                        move || ui().with(|u| u.touch_id_on && u.password_since_launch),
+                        || plain_button("Unlock with Touch ID", state::unlock_touch_id),
+                    ))
                     .child(plain_button("Sign out", state::sign_out)),
             )
+            .child(when(
+                move || ui().with(|u| u.touch_id_on && !u.password_since_launch),
+                || muted("Touch ID unlock works after the first unlock with the master password."),
+            ))
             .child(error_line()),
     )
 }
@@ -309,6 +318,30 @@ fn vault_page() -> impl IntoElement {
                             });
                         }),
                 )
+                .child(when(
+                    move || ui().with(|u| u.touch_id_available),
+                    || {
+                        button()
+                            .on_press(state::toggle_touch_id)
+                            .test_id("touch-id-toggle")
+                            .px_4()
+                            .py_2()
+                            .rounded(move || theme().radius)
+                            .border_1()
+                            .border_color(move || theme().input)
+                            .active(|s| s.opacity(0.6))
+                            .child(
+                                text(move || {
+                                    if ui().with(|u| u.touch_id_on) {
+                                        "Touch ID: on"
+                                    } else {
+                                        "Touch ID: off"
+                                    }
+                                })
+                                .text_color(move || theme().foreground),
+                            )
+                    },
+                ))
                 .child(plain_button("Sync now", state::sync_now))
                 .child(plain_button("Lock", state::lock)),
         )

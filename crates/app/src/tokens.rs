@@ -58,7 +58,7 @@ impl TokenStore {
                 Some((a, t)) if a == account => Ok(Zeroizing::new(t.clone())),
                 _ => Err(TokenError::NotFound),
             },
-            Self::Keychain => keychain::get(account),
+            Self::Keychain => keychain::get(SERVICE, account),
         }
     }
 
@@ -69,7 +69,7 @@ impl TokenStore {
                 *m.lock().unwrap() = Some((account.to_owned(), token.to_owned()));
                 Ok(())
             }
-            Self::Keychain => keychain::set(account, token),
+            Self::Keychain => keychain::set(SERVICE, account, token),
         }
     }
 
@@ -83,25 +83,26 @@ impl TokenStore {
                 }
                 Ok(())
             }
-            Self::Keychain => keychain::delete(account),
+            Self::Keychain => keychain::delete(SERVICE, account),
         }
     }
 }
 
+/// Generic password items in the login keychain, by service and account.
 #[cfg(target_os = "macos")]
-mod keychain {
+pub(crate) mod keychain {
     use security_framework::passwords::{
         delete_generic_password, get_generic_password, set_generic_password,
     };
     use zeroize::Zeroizing;
 
-    use super::{SERVICE, TokenError};
+    use super::TokenError;
 
     /// errSecItemNotFound.
     const NOT_FOUND: i32 = -25300;
 
-    pub fn get(account: &str) -> Result<Zeroizing<String>, TokenError> {
-        match get_generic_password(SERVICE, account) {
+    pub fn get(service: &str, account: &str) -> Result<Zeroizing<String>, TokenError> {
+        match get_generic_password(service, account) {
             Ok(bytes) => {
                 let bytes = Zeroizing::new(bytes);
                 std::str::from_utf8(&bytes)
@@ -116,13 +117,13 @@ mod keychain {
         }
     }
 
-    pub fn set(account: &str, token: &str) -> Result<(), String> {
-        set_generic_password(SERVICE, account, token.as_bytes())
+    pub fn set(service: &str, account: &str, token: &str) -> Result<(), String> {
+        set_generic_password(service, account, token.as_bytes())
             .map_err(|e| format!("Keychain error {}", e.code()))
     }
 
-    pub fn delete(account: &str) -> Result<(), String> {
-        match delete_generic_password(SERVICE, account) {
+    pub fn delete(service: &str, account: &str) -> Result<(), String> {
+        match delete_generic_password(service, account) {
             Err(e) if e.code() != NOT_FOUND => Err(format!("Keychain error {}", e.code())),
             _ => Ok(()),
         }
@@ -130,18 +131,18 @@ mod keychain {
 }
 
 #[cfg(not(target_os = "macos"))]
-mod keychain {
+pub(crate) mod keychain {
     use zeroize::Zeroizing;
 
     use super::TokenError;
 
-    pub fn get(_: &str) -> Result<Zeroizing<String>, TokenError> {
+    pub fn get(_: &str, _: &str) -> Result<Zeroizing<String>, TokenError> {
         Err(TokenError::Unavailable("no keychain on this system".into()))
     }
-    pub fn set(_: &str, _: &str) -> Result<(), String> {
+    pub fn set(_: &str, _: &str, _: &str) -> Result<(), String> {
         Err("no keychain on this system".into())
     }
-    pub fn delete(_: &str) -> Result<(), String> {
+    pub fn delete(_: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
 }

@@ -36,6 +36,7 @@ use nsh_core::prelude::*;
 use zeroize::Zeroizing;
 
 use crate::{
+    biometrics::{BioError, Biometrics, Stored},
     clipboard::Clipboard,
     tokens::{TokenError, TokenStore},
 };
@@ -59,6 +60,8 @@ pub struct AppConfig {
     pub tokens: TokenStore,
     /// How often an unlocked vault checks the server for changes.
     pub sync_interval: Duration,
+    /// Touch ID and where its key is kept.
+    pub biometrics: Biometrics,
 }
 
 impl AppConfig {
@@ -75,6 +78,7 @@ impl AppConfig {
             auto_lock: Duration::from_secs(10 * 60),
             tokens: TokenStore::memory(),
             sync_interval: Duration::from_secs(15 * 60),
+            biometrics: Biometrics::none(),
         }
     }
 }
@@ -132,6 +136,13 @@ pub(crate) struct Ui {
     /// The background sync's state, when there is something to say
     /// ("syncing…", why it did not sync).
     pub sync_note: Option<String>,
+    /// Whether this Mac can use Touch ID.
+    pub touch_id_available: bool,
+    /// Whether Touch ID unlock is on for the account.
+    pub touch_id_on: bool,
+    /// Whether the master password unlocked since launch: Touch ID unlock
+    /// works only after that.
+    pub password_since_launch: bool,
 }
 
 /// "just now", "5 min ago", "3 h ago", "2 days ago".
@@ -251,10 +262,13 @@ pub(crate) fn load_cache() {
     }
     let synced_at = offline.synced_at();
     STORE.with(|s| s.borrow_mut().offline = Some(offline));
+    let touch_id_on = cfg.config.touch_id(cfg.server, &email);
     draft().update(|d| d.email = email);
     ui().update(|u| {
         u.page = Page::Locked;
         u.synced_at = Some(synced_at);
+        u.touch_id_on = touch_id_on;
+        u.touch_id_available = cfg.biometrics.available();
     });
 }
 
@@ -616,6 +630,10 @@ pub(crate) fn sign_in(email: String, kdf: Option<Kdf>) {
                     let _ = cfg.config.save_kdf(cfg.server, &email, k);
                 }
                 let _ = cfg.config.save_email(&email);
+                // A key kept from an earlier sign-in may be stale.
+                let account = TokenStore::account(cfg.server, &email);
+                let _ = cfg.biometrics.delete(&account);
+                let _ = cfg.config.set_touch_id(cfg.server, &email, false);
                 // The sealed vault, so the next start unlocks offline. A
                 // failure only costs that: the sign-in still succeeds.
                 let _ = cfg.config.save_cache(&offline.to_cache(cfg.server, &email));
@@ -626,9 +644,13 @@ pub(crate) fn sign_in(email: String, kdf: Option<Kdf>) {
             match result {
                 Ok(Ok((vault, offline))) => {
                     let synced_at = offline.synced_at();
+                    let available = app_config().biometrics.available();
                     ui().update(|u| {
                         u.synced_at = Some(synced_at);
                         u.sync_note = None;
+                        u.password_since_launch = true;
+                        u.touch_id_on = false;
+                        u.touch_id_available = available;
                     });
                     opened(vault, Some(offline));
                 }
@@ -677,6 +699,7 @@ pub(crate) fn unlock() {
             match result {
                 Ok((offline, Ok(vault))) => {
                     STORE.with(|s| s.borrow_mut().offline = Some(offline));
+                    ui().update(|u| u.password_since_launch = true);
                     opened(vault, None);
                     start_sync(SyncKind::Full);
                 }
@@ -732,14 +755,22 @@ pub(crate) fn sign_out() {
             let _ = blocking(move || {
                 let mut generation = session_lock();
                 *generation += 1;
+                let _ = cfg.biometrics.delete(&account);
                 cfg.tokens.delete(&account)
             })
             .await;
         });
     });
+    let cfg = app_config();
+    let _ = cfg.config.set_touch_id(
+        cfg.server,
+        &draft().with_untracked(|d| d.email.clone()),
+        false,
+    );
     list_state().set(ListState::default());
     ui().update(|u| {
         u.sync_note = None;
+        u.touch_id_on = false;
         u.page = Page::SignIn;
         u.error = None;
         u.version += 1;
@@ -1000,4 +1031,134 @@ fn apply_sync(sync: &serde_json::Value) -> Option<String> {
         });
     });
     None
+}
+
+fn current_account() -> (AppConfig, String, String) {
+    let cfg = app_config();
+    let email = draft().with_untracked(|d| d.email.clone());
+    let account = TokenStore::account(cfg.server, &email);
+    (cfg, email, account)
+}
+
+/// Turns Touch ID unlock on (after a Touch ID check) or off, for the open
+/// vault.
+pub(crate) fn toggle_touch_id() {
+    if ui().with_untracked(|u| u.page) != Page::Vault {
+        return;
+    }
+    let (cfg, email, account) = current_account();
+    if ui().with_untracked(|u| u.touch_id_on) {
+        let _ = cfg.config.set_touch_id(cfg.server, &email, false);
+        ui().update(|u| u.touch_id_on = false);
+        notify("Touch ID unlock is off.");
+        on_root(move || {
+            spawn(async move {
+                let _ = blocking(move || cfg.biometrics.delete(&account)).await;
+            });
+        });
+        return;
+    }
+    let Some(key) = with_vault(|v| v.user_key_bytes()) else {
+        return;
+    };
+    let generation = STORE.with(|s| s.borrow().sync_gen);
+    on_root(move || {
+        spawn(async move {
+            let bio = cfg.biometrics.clone();
+            let result = blocking(move || {
+                let state = bio.authenticate("turn on Touch ID unlock")?;
+                bio.store(&account, &Stored { key, state })
+                    .map_err(BioError::Failed)
+            })
+            .await;
+            if STORE.with(|s| s.borrow().sync_gen) != generation {
+                // Locked meanwhile: whatever was stored stays off until
+                // turned on again.
+                return;
+            }
+            match result {
+                Ok(Ok(())) => {
+                    let _ = cfg.config.set_touch_id(cfg.server, &email, true);
+                    ui().update(|u| u.touch_id_on = true);
+                    notify("Touch ID unlock is on.");
+                }
+                Ok(Err(BioError::Cancelled)) => notify("Touch ID unlock stays off."),
+                Ok(Err(BioError::Unavailable(e) | BioError::Failed(e))) => {
+                    notify(&format!("Touch ID unlock stays off: {e}"))
+                }
+                Err(_) => notify("Touch ID unlock stays off."),
+            }
+        });
+    });
+}
+
+/// Unlocks with Touch ID: the prompt, then the key from the Keychain.
+pub(crate) fn unlock_touch_id() {
+    let ready =
+        ui().with_untracked(|u| u.page == Page::Locked && u.touch_id_on && u.password_since_launch);
+    if !ready {
+        return;
+    }
+    let Some(offline) = STORE.with(|s| s.borrow_mut().offline.take()) else {
+        return;
+    };
+    let (cfg, email, account) = current_account();
+    ui().update(|u| u.error = None);
+    show(Page::Working, "Waiting for Touch ID…");
+    on_root(move || {
+        spawn(async move {
+            let bio = cfg.biometrics.clone();
+            let result = blocking(move || {
+                let r = (|| {
+                    let state = bio
+                        .authenticate("unlock your vault")
+                        .map_err(|e| (e, false))?;
+                    let stored = bio
+                        .load(&account)
+                        .map_err(|_| (BioError::Failed("the stored key is gone".into()), true))?;
+                    if stored.state != state {
+                        // Fingerprints were added or removed since.
+                        let _ = bio.delete(&account);
+                        return Err((
+                            BioError::Failed(
+                                "the enrolled fingerprints changed since Touch ID unlock was \
+                                 turned on. Unlock with the master password and turn it on again"
+                                    .into(),
+                            ),
+                            true,
+                        ));
+                    }
+                    offline
+                        .unlock_with_user_key(&stored.key)
+                        .map_err(|e| (BioError::Failed(e.to_string()), true))
+                })();
+                (offline, r)
+            })
+            .await;
+            match result {
+                Ok((offline, Ok(vault))) => {
+                    STORE.with(|s| s.borrow_mut().offline = Some(offline));
+                    opened(vault, None);
+                    start_sync(SyncKind::Full);
+                }
+                Ok((offline, Err((e, turn_off)))) => {
+                    STORE.with(|s| s.borrow_mut().offline = Some(offline));
+                    if turn_off {
+                        let _ = cfg.config.set_touch_id(cfg.server, &email, false);
+                        ui().update(|u| u.touch_id_on = false);
+                    }
+                    let msg = match e {
+                        BioError::Cancelled => "Touch ID cancelled.".to_owned(),
+                        BioError::Unavailable(e) => format!("Touch ID is not available: {e}"),
+                        BioError::Failed(e) => format!("Touch ID unlock failed: {e}"),
+                    };
+                    fail(Page::Locked, msg);
+                }
+                Err(_) => fail(
+                    Page::SignIn,
+                    "unlock stopped unexpectedly; sign in again".into(),
+                ),
+            }
+        });
+    });
 }

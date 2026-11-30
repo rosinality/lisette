@@ -305,6 +305,18 @@ impl Offline {
                 e => UnlockError::Other(e.to_string()),
             })?;
         // The user key is right, so the sealed vault must open with it.
+        self.open_with(user)
+    }
+
+    /// Unlocks with the user key itself (kept behind Touch ID), without the
+    /// master password. A wrong key is caught by the sealed vault's MAC.
+    pub fn unlock_with_user_key(&self, user_key: &[u8]) -> Result<Vault, UnlockError> {
+        let user = SymmetricKey::from_bytes(user_key)
+            .map_err(|_| UnlockError::Other("the stored key is not a key".into()))?;
+        self.open_with(user)
+    }
+
+    fn open_with(&self, user: SymmetricKey) -> Result<Vault, UnlockError> {
         let json = self
             .vault
             .decrypt(&user)

@@ -197,6 +197,11 @@ impl Vault {
         &self.keys.user
     }
 
+    /// The user key's bytes, to keep behind Touch ID. Wiped when dropped.
+    pub fn user_key_bytes(&self) -> Zeroizing<Vec<u8>> {
+        self.keys.user.to_bytes()
+    }
+
     /// All entries, in display order.
     pub fn entries(&self) -> &[Entry] {
         &self.entries

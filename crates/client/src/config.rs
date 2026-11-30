@@ -134,6 +134,29 @@ impl Config {
     pub fn save_email(&self, email: &str) -> Result<(), String> {
         self.write("email", &normalize_email(email))
     }
+
+    /// Whether Touch ID unlock is on for the account. Only a marker: the key
+    /// itself is in the Keychain, read only after Touch ID.
+    pub fn touch_id(&self, server: &str, email: &str) -> bool {
+        let want = format!("{server} {}", normalize_email(email));
+        std::fs::read_to_string(self.dir.join("touch-id"))
+            .is_ok_and(|t| t.lines().any(|l| l.trim() == want))
+    }
+
+    /// Turns the Touch ID marker on or off for the account.
+    pub fn set_touch_id(&self, server: &str, email: &str, on: bool) -> Result<(), String> {
+        let want = format!("{server} {}", normalize_email(email));
+        let old = std::fs::read_to_string(self.dir.join("touch-id")).unwrap_or_default();
+        let mut lines: Vec<&str> = old.lines().filter(|l| l.trim() != want).collect();
+        if on {
+            lines.push(&want);
+        }
+        let mut text = lines.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        self.write("touch-id", &text)
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +225,19 @@ mod tests {
                 .count(),
             2
         );
+        std::fs::remove_dir_all(c.dir()).unwrap();
+    }
+
+    #[test]
+    fn touch_id_marker_per_account() {
+        let c = temp();
+        assert!(!c.touch_id("us", "a@b.c"));
+        c.set_touch_id("us", "A@b.c ", true).unwrap();
+        c.set_touch_id("eu", "x@y.z", true).unwrap();
+        assert!(c.touch_id("us", "a@b.c") && c.touch_id("eu", "x@y.z"));
+        assert!(!c.touch_id("eu", "a@b.c"));
+        c.set_touch_id("us", "a@b.c", false).unwrap();
+        assert!(!c.touch_id("us", "a@b.c") && c.touch_id("eu", "x@y.z"));
         std::fs::remove_dir_all(c.dir()).unwrap();
     }
 

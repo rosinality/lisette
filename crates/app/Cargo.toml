@@ -16,12 +16,17 @@ lisette-core = { path = "../core" }
 nsh-core = "=0.7.2"
 nsh-base = { version = "=0.7.2", default-features = false }
 tokio = { version = "1", features = ["sync"] }
+base64 = "0.22"
 serde_json = "1"
 zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "=0.7.2", default-features = false }
 security-framework = "3"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSData"] }
+objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAPublicDefines", "block2"] }
+block2 = "0.6"
 
 [dev-dependencies]
 nsh-engine = { version = "=0.7.2", default-features = false }

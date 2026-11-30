@@ -340,8 +340,11 @@ fn saves_go_into_the_sealed_vault_and_chain_revision_dates() {
     reply["login"]["uri"] = Value::Null;
     let saved = merge_saved(Some(&original), &reply);
     assert_eq!(saved["collectionIds"], json!([]), "kept from the original");
+    let synced_at = offline.synced_at();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     let (vault, offline) = offline.with_item(&vault, &saved).unwrap();
     assert_eq!(vault.entries()[0].name, "Mail 2");
+    assert_eq!(offline.synced_at(), synced_at, "a save is not a sync");
 
     // The second edit starts from the new revision date.
     let (original, mut draft) = vault.begin_edit("full").unwrap();

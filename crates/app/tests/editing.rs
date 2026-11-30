@@ -214,6 +214,27 @@ fn edit_save_conflict_new_item_and_lock() {
     app.press("id:edit-cancel").unwrap();
     wait(&mut app, "id:edit-item");
 
+    // New is refused over an open draft, which stays.
+    app.press("id:edit-item").unwrap();
+    wait(&mut app, "id:edit-name");
+    app.clear("id:edit-name").unwrap();
+    app.type_text("id:edit-name", "Half done").unwrap();
+    app.press_key("mod+n").unwrap();
+    wait(
+        &mut app,
+        "text:Save or cancel this item before starting another.",
+    );
+    assert_eq!(input(&app, "edit-name"), "Half done");
+    app.press("id:edit-cancel").unwrap();
+    wait(&mut app, "id:edit-item");
+    // The list keys are back once the editor closes.
+    app.press_key("down").unwrap();
+    app.wait_until("Shared doc selected", Duration::from_secs(5), |s| {
+        s.count("text:Shared doc") == Ok(2)
+    })
+    .unwrap();
+    app.press_key("up").unwrap();
+
     // A new login.
     app.press_key("mod+n").unwrap();
     wait(&mut app, "text:New login");

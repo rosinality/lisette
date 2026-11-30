@@ -1772,6 +1772,12 @@ pub(crate) fn new_item() {
     if ui().with_untracked(|u| u.page) != Page::Vault {
         return;
     }
+    // Never over a draft (or a save still on its way).
+    if editing() {
+        editor()
+            .update(|e| e.error = Some("Save or cancel this item before starting another.".into()));
+        return;
+    }
     let mut draft = ItemDraft::new(Kind::Login);
     if let Category::Folder(id) = list_state().with_untracked(|l| l.category.clone()) {
         draft.folder_id = Some(id);

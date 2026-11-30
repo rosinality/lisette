@@ -354,68 +354,30 @@ fn vault_page() -> impl IntoElement {
         state::list(&c, &q)
     });
     let count = move || rows.with(|r| r.len());
-    let always = || KeyOptions {
-        when: When::Always,
-        repeat: true,
-        ..Default::default()
-    };
-    on_key_with("down", always(), move |_| {
-        if state::editing() {
-            return;
-        }
-        let n = count();
-        list_state().update(|l| l.selected = (l.selected + 1).min(n.saturating_sub(1)));
-    });
-    on_key_with("up", always(), move |_| {
-        if !state::editing() {
-            list_state().update(|l| l.selected = l.selected.saturating_sub(1))
-        }
-    });
-    on_key("mod+n", |_| state::new_item());
-    on_key_with(
-        "escape",
-        KeyOptions {
-            when: When::Always,
-            ..Default::default()
-        },
-        move |_| {
-            if state::editing() {
-                return;
-            }
-            list_state().update(|l| {
-                l.query.clear();
-                l.selected = 0;
-            });
-        },
-    );
     let selected = computed(move || {
         let i = list_state().with(|l| l.selected);
         rows.with(|r| r.get(i).cloned())
     });
-    let selected_id = move || selected.with_untracked(|e| e.as_ref().map(|e| e.id.clone()));
-    let copy_key = |key: &str, field: Field| {
-        let opts = KeyOptions {
-            when: When::Always,
-            ..Default::default()
-        };
-        on_key_with(key, opts, move |_| {
-            if state::editing() {
-                return;
-            }
-            if let Some(id) = selected_id() {
-                state::copy(field, &id);
-            }
-        });
-    };
-    copy_key("enter", Field::Password);
-    copy_key("mod+u", Field::Username);
-    copy_key("mod+t", Field::Totp);
+    on_key("mod+n", |_| state::new_item());
+    // The list's keys work in the search field too (When::Always), which
+    // also takes them from any text field. So they exist only while the
+    // editor is closed: there Return, the arrows and Escape are the
+    // fields' own.
+    let editing = computed(move || state::editor().with(|e| e.open));
+    let list_keys = when(
+        move || !editing.get(),
+        move || {
+            list_key_bindings(rows, selected);
+            view()
+        },
+    );
 
     view()
         .flex_1()
         .on_key_down(|_: &KeyEvent| state::activity())
         .on_mouse_move(|_: &MouseEvent| state::activity())
         .on_press_down(|_: &PressEvent| state::activity())
+        .child(list_keys)
         .child(
             view()
                 .flex_row()
@@ -538,6 +500,43 @@ fn vault_page() -> impl IntoElement {
 
 use lisette_client::items::Category;
 use state::Field;
+
+/// Down/Up move the selection, Escape clears the search, Return copies the
+/// password, ⌘U the username, ⌘T the code: even from the search field.
+fn list_key_bindings(
+    rows: Memo<Vec<lisette_client::items::Entry>>,
+    selected: Memo<Option<lisette_client::items::Entry>>,
+) {
+    let always = |repeat| KeyOptions {
+        when: When::Always,
+        repeat,
+        ..Default::default()
+    };
+    on_key_with("down", always(true), move |_| {
+        let n = rows.with(|r| r.len());
+        list_state().update(|l| l.selected = (l.selected + 1).min(n.saturating_sub(1)));
+    });
+    on_key_with("up", always(true), move |_| {
+        list_state().update(|l| l.selected = l.selected.saturating_sub(1))
+    });
+    on_key_with("escape", always(false), move |_| {
+        list_state().update(|l| {
+            l.query.clear();
+            l.selected = 0;
+        });
+    });
+    for (key, field) in [
+        ("enter", Field::Password),
+        ("mod+u", Field::Username),
+        ("mod+t", Field::Totp),
+    ] {
+        on_key_with(key, always(false), move |_| {
+            if let Some(id) = selected.with_untracked(|e| e.as_ref().map(|e| e.id.clone())) {
+                state::copy(field, &id);
+            }
+        });
+    }
+}
 
 /// A `&'static str` for a test id made at run time, made once per text.
 fn static_id(text: String) -> &'static str {

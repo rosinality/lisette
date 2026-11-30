@@ -323,7 +323,10 @@ impl Offline {
             Some(c) => *c = item.clone(),
             None => ciphers.push(item.clone()),
         }
-        self.resync(current, &sync)
+        // A save is not a sync: the vault is as old as the last sync.
+        let (vault, mut offline) = self.resync(current, &sync)?;
+        offline.synced_at = self.synced_at;
+        Ok((vault, offline))
     }
 
     /// Unlocks with the master password alone: derives the master key and

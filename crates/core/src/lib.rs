@@ -22,6 +22,7 @@
 
 pub mod enc_string;
 pub mod error;
+pub mod generator;
 pub mod kdf;
 pub mod keys;
 pub mod rsa_key;

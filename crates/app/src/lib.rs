@@ -7,6 +7,7 @@
 pub mod biometrics;
 pub mod clipboard;
 mod focus;
+mod generator;
 mod idle;
 mod provider;
 mod quick;
@@ -54,6 +55,7 @@ pub fn App() -> impl IntoElement {
     // tests and later the tray). It has no keyboard shortcut unless one is
     // set in Settings.
     on_host_event("lisette.quick-access", |_| state::open_quick());
+    on_host_event("lisette.generator", |_| state::open_generator());
     set_application_menu(vec![
         MenuItem::submenu(
             "lisette",
@@ -65,6 +67,7 @@ pub fn App() -> impl IntoElement {
                     .on_select(state::open_settings),
                 MenuItem::separator(),
                 MenuItem::new("Quick Access").on_select(state::open_quick),
+                MenuItem::new("Password Generator…").on_select(state::open_generator),
                 MenuItem::new("Open lisette").on_select(state::show_main),
                 MenuItem::separator(),
                 MenuItem::role(MenuRole::Hide),
@@ -104,6 +107,7 @@ pub fn App() -> impl IntoElement {
         set_tray(
             tray().icon(TRAY_ICON).tooltip("lisette").menu([
                 MenuItem::new("Quick Access").on_select(state::open_quick),
+                MenuItem::new("Password Generator…").on_select(state::open_generator),
                 MenuItem::new("Open lisette").on_select(state::show_main),
                 MenuItem::separator(),
                 MenuItem::new("Sync Now")
@@ -121,6 +125,7 @@ pub fn App() -> impl IntoElement {
         .child(main_window(page))
         .child(quick::quick_window())
         .child(settings::settings_window())
+        .child(generator::generator_window())
 }
 
 /// The menu bar icon: a key, drawn as a template (macOS colors it).

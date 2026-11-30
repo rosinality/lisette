@@ -30,8 +30,11 @@ use lisette_client::{
     items::{Category, Entry, Kind, Vault},
     session::{self, Offline, Opened, Prompts, ResyncError, UnlockError},
 };
-use lisette_core::Kdf;
 use lisette_core::totp::Code;
+use lisette_core::{
+    Kdf,
+    generator::{OsRandom, PassphraseRules, PasswordRules},
+};
 use nsh_core::prelude::*;
 use zeroize::Zeroizing;
 
@@ -704,8 +707,14 @@ pub(crate) fn copy(field: Field, id: &str) -> bool {
         notify(&format!("{} is empty.", field.label()));
         return false;
     };
+    copy_value(field.label(), value, field != Field::Username);
+    true
+}
+
+/// Copies `value`. A secret is cleared from the clipboard after
+/// [`AppConfig::clipboard_clear`] (if still there) and on lock.
+pub(crate) fn copy_value(label: &'static str, value: Zeroizing<String>, secret: bool) {
     let cfg = app_config();
-    let secret = field != Field::Username;
     on_root(move || {
         let task = spawn(async move {
             let Some(token) = cfg.clipboard.write(value).await else {
@@ -713,14 +722,13 @@ pub(crate) fn copy(field: Field, id: &str) -> bool {
                 return;
             };
             if !secret {
-                notify(&format!("{} copied.", field.label()));
+                notify(&format!("{label} copied."));
                 return;
             }
             STORE.with(|s| s.borrow_mut().clip_token = Some(token));
             let secs = cfg.clipboard_clear.as_secs();
             notify(&format!(
-                "{} copied. The clipboard clears in {secs} s.",
-                field.label()
+                "{label} copied. The clipboard clears in {secs} s."
             ));
             timer(cfg.clipboard_clear).await;
             cfg.clipboard.clear_if(token).await;
@@ -738,7 +746,48 @@ pub(crate) fn copy(field: Field, id: &str) -> bool {
             }
         });
     });
-    true
+}
+
+/// The generator window and what it shows. The value is a secret on
+/// screen: it is dropped when the window closes and on lock.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Generator {
+    pub open: bool,
+    pub passphrase: bool,
+    pub rules: PasswordRules,
+    pub phrase: PassphraseRules,
+    pub value: String,
+}
+
+pub(crate) fn generator() -> Signal<Generator> {
+    global::<Generator>()
+}
+
+/// Draws a new value with the current rules.
+pub(crate) fn regenerate() {
+    let (passphrase, rules, phrase) =
+        generator().with_untracked(|g| (g.passphrase, g.rules, g.phrase.clone()));
+    let made = if passphrase {
+        lisette_core::generator::passphrase(&phrase, &mut OsRandom)
+    } else {
+        lisette_core::generator::password(&rules, &mut OsRandom)
+    };
+    let value = made.map(|v| v.to_string()).unwrap_or_default();
+    generator().update(|g| g.value = value);
+}
+
+/// Opens the generator window with a fresh value.
+pub(crate) fn open_generator() {
+    generator().update(|g| g.open = true);
+    regenerate();
+}
+
+/// Forgets the generated value (window closed, lock, sign-out).
+pub(crate) fn forget_generated() {
+    generator().update(|g| {
+        g.value.clear();
+        g.open = false;
+    });
 }
 
 fn notify(message: &str) {
@@ -966,6 +1015,7 @@ pub(crate) fn lock() {
     }
     STORE.with(|s| stop_session(&mut s.borrow_mut()));
     clear_clipboard_now();
+    forget_generated();
     list_state().set(ListState::default());
     ui().update(|u| {
         u.sync_note = None;
@@ -986,6 +1036,7 @@ pub(crate) fn sign_out() {
         let _ = app_config().config.remove_cache();
     });
     clear_clipboard_now();
+    forget_generated();
     // And the saved session, off the UI thread: the Keychain may prompt.
     let cfg = app_config();
     let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));

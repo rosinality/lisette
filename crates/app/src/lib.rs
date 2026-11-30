@@ -6,13 +6,21 @@
 
 pub mod biometrics;
 pub mod clipboard;
+mod focus;
+mod provider;
+mod quick;
 mod state;
 pub mod tokens;
 
 use lisette_core::Kdf;
 use nsh_base::{button, input, theme};
 use nsh_core::{
-    element::{KeyOptions, Position, desktop::window},
+    desktop::MenuRole,
+    element::{
+        KeyOptions, Position,
+        desktop::{MenuItem, set_application_menu, window},
+        on_host_event,
+    },
     keymap::When,
     prelude::*,
 };
@@ -37,6 +45,52 @@ pub fn App() -> impl IntoElement {
         seen_wakes.set(Some(wakes));
     });
     let page = computed(move || ui().with(|u| u.page));
+    effect(move || state::follow_quick(page.get()));
+    // Quick access from the menu bar's app menu (and from the host, for
+    // tests and later the tray). It has no keyboard shortcut unless one is
+    // set in Settings.
+    on_host_event("lisette.quick-access", |_| state::open_quick());
+    set_application_menu(vec![
+        MenuItem::submenu(
+            "lisette",
+            [
+                MenuItem::role(MenuRole::About),
+                MenuItem::separator(),
+                MenuItem::new("Quick Access").on_select(state::open_quick),
+                MenuItem::separator(),
+                MenuItem::role(MenuRole::Hide),
+                MenuItem::role(MenuRole::HideOthers),
+                MenuItem::role(MenuRole::ShowAll),
+                MenuItem::separator(),
+                MenuItem::role(MenuRole::Quit),
+            ],
+        ),
+        MenuItem::submenu(
+            "Edit",
+            [
+                MenuItem::role(MenuRole::Undo),
+                MenuItem::role(MenuRole::Redo),
+                MenuItem::separator(),
+                MenuItem::role(MenuRole::Cut),
+                MenuItem::role(MenuRole::Copy),
+                MenuItem::role(MenuRole::Paste),
+                MenuItem::role(MenuRole::SelectAll),
+            ],
+        ),
+        MenuItem::submenu(
+            "Window",
+            [
+                MenuItem::role(MenuRole::Minimize),
+                MenuItem::role(MenuRole::Zoom),
+                MenuItem::separator(),
+                MenuItem::role(MenuRole::Close),
+            ],
+        ),
+    ]);
+    view().child(main_window(page)).child(quick::quick_window())
+}
+
+fn main_window(page: Memo<Page>) -> impl IntoElement {
     window()
         .id("main")
         .title("lisette")

@@ -62,6 +62,8 @@ pub struct AppConfig {
     pub sync_interval: Duration,
     /// Touch ID and where its key is kept.
     pub biometrics: Biometrics,
+    /// Give the keyboard back to the previous app after a quick-access copy.
+    pub return_focus: bool,
 }
 
 impl AppConfig {
@@ -79,6 +81,7 @@ impl AppConfig {
             tokens: TokenStore::memory(),
             sync_interval: Duration::from_secs(15 * 60),
             biometrics: Biometrics::none(),
+            return_focus: false,
         }
     }
 }
@@ -164,6 +167,87 @@ pub(crate) fn ui() -> Signal<Ui> {
     global::<Ui>()
 }
 
+/// The quick-access window: open or not, its own query and selection (the
+/// main window's are left alone), and whether to show it again once an
+/// unlock started from it succeeds (a Touch ID prompt takes the focus, and
+/// the window closes when it loses it).
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Quick {
+    pub open: bool,
+    pub query: String,
+    pub selected: usize,
+    pub reopen_after_unlock: bool,
+}
+
+pub(crate) fn quick() -> Signal<Quick> {
+    global::<Quick>()
+}
+
+/// Opens the quick-access window with an empty search, remembering which
+/// app was in front.
+pub(crate) fn open_quick() {
+    let cfg = app_config();
+    on_root(move || {
+        spawn(async move {
+            let previous = if cfg.return_focus {
+                crate::focus::frontmost_other().await
+            } else {
+                None
+            };
+            STORE.with(|s| s.borrow_mut().previous_app = previous);
+            ui().update(|u| u.error = None);
+            quick().set(Quick {
+                open: true,
+                ..Default::default()
+            });
+        });
+    });
+}
+
+/// Closes it; after a copy, gives the keyboard back to the previous app.
+pub(crate) fn close_quick(copied: bool) {
+    quick().update(|q| q.open = false);
+    let previous = STORE.with(|s| s.borrow_mut().previous_app.take());
+    if let (true, Some(pid)) = (copied, previous) {
+        on_root(move || {
+            spawn(async move { crate::focus::activate(pid).await });
+        });
+    }
+}
+
+/// Unlocks with the password typed in the quick-access window.
+pub(crate) fn quick_unlock() {
+    quick().update(|q| q.reopen_after_unlock = true);
+    unlock();
+}
+
+/// Unlocks with Touch ID from the quick-access window.
+pub(crate) fn quick_unlock_touch_id() {
+    quick().update(|q| q.reopen_after_unlock = true);
+    unlock_touch_id();
+}
+
+/// Follows the page: once an unlock started from quick access opens the
+/// vault, quick access shows again; any other outcome forgets it.
+pub(crate) fn follow_quick(page: Page) {
+    match page {
+        Page::Working => {}
+        Page::Vault => {
+            if quick().with_untracked(|q| q.reopen_after_unlock) {
+                quick().update(|q| {
+                    q.reopen_after_unlock = false;
+                    q.open = true;
+                });
+            }
+        }
+        _ => {
+            if quick().with_untracked(|q| q.reopen_after_unlock) {
+                quick().update(|q| q.reopen_after_unlock = false);
+            }
+        }
+    }
+}
+
 /// The list's query and selection.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct ListState {
@@ -233,6 +317,8 @@ struct Store {
     revision: Option<i64>,
     /// The periodic check.
     sync_task: Option<Spawned<()>>,
+    /// The app in front when quick access opened (its process id).
+    previous_app: Option<i32>,
 }
 
 /// An access token and when to stop using it.
@@ -1062,6 +1148,7 @@ pub(crate) fn toggle_touch_id() {
         return;
     };
     let generation = STORE.with(|s| s.borrow().sync_gen);
+    let account2 = account.clone();
     on_root(move || {
         spawn(async move {
             let bio = cfg.biometrics.clone();
@@ -1072,8 +1159,12 @@ pub(crate) fn toggle_touch_id() {
             })
             .await;
             if STORE.with(|s| s.borrow().sync_gen) != generation {
-                // Locked meanwhile: whatever was stored stays off until
-                // turned on again.
+                // Locked meanwhile: take back a key stored just now, so
+                // Touch ID stays off until turned on again.
+                if matches!(result, Ok(Ok(()))) {
+                    let bio = cfg.biometrics.clone();
+                    let _ = blocking(move || bio.delete(&account2)).await;
+                }
                 return;
             }
             match result {

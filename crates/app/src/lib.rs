@@ -136,7 +136,7 @@ fn main_window(page: Memo<Page>) -> impl IntoElement {
             }
         })
         .title("lisette")
-        .default_size(size(px(900.0), px(600.0)))
+        .default_size(size(px(1080.0), px(640.0)))
         .content(move || {
             view()
                 .flex_1()
@@ -344,8 +344,8 @@ fn locked_page() -> impl IntoElement {
 fn vault_page() -> impl IntoElement {
     let rows = computed(move || {
         ui().with(|u| u.version);
-        let q = list_state().with(|l| l.query.clone());
-        state::search(&q)
+        let (q, c) = list_state().with(|l| (l.query.clone(), l.category.clone()));
+        state::list(&c, &q)
     });
     let count = move || rows.with(|r| r.len());
     let always = || KeyOptions {
@@ -367,7 +367,10 @@ fn vault_page() -> impl IntoElement {
             ..Default::default()
         },
         move |_| {
-            list_state().set(ListState::default());
+            list_state().update(|l| {
+                l.query.clear();
+                l.selected = 0;
+            });
         },
     );
     let selected = computed(move || {
@@ -408,9 +411,9 @@ fn vault_page() -> impl IntoElement {
                         .flex_1()
                         .value(move || list_state().with(|l| l.query.clone()))
                         .on_change(move |s: &str| {
-                            list_state().set(ListState {
-                                query: s.to_owned(),
-                                selected: 0,
+                            list_state().update(|l| {
+                                l.query = s.to_owned();
+                                l.selected = 0;
                             });
                         }),
                 )
@@ -452,9 +455,10 @@ fn vault_page() -> impl IntoElement {
             view()
                 .flex_1()
                 .flex_row()
+                .child(sidebar())
                 .child(
                     view()
-                        .w(px(320.0))
+                        .w(px(300.0))
                         .child(
                             text(move || {
                                 let synced = ui()
@@ -471,6 +475,14 @@ fn vault_page() -> impl IntoElement {
                             .px_3()
                             .pb_1(),
                         )
+                        .child(when(
+                            move || {
+                                list_state().with(|l| {
+                                    !l.query.trim().is_empty() && l.category != Category::All
+                                })
+                            },
+                            || muted("Searching all items").into_element(),
+                        ))
                         .child(when(
                             move || ui().with(|u| u.sync_note.is_some()),
                             move || {
@@ -496,7 +508,94 @@ fn vault_page() -> impl IntoElement {
         )
 }
 
-use state::{Field, ListState};
+use lisette_client::items::Category;
+use state::Field;
+
+/// A `&'static str` for a test id made at run time, made once per text.
+fn static_id(text: String) -> &'static str {
+    thread_local! {
+        static IDS: std::cell::RefCell<std::collections::HashSet<&'static str>> =
+            Default::default();
+    }
+    IDS.with(|ids| {
+        let mut ids = ids.borrow_mut();
+        if let Some(id) = ids.get(text.as_str()) {
+            return *id;
+        }
+        let id: &'static str = Box::leak(text.into_boxed_str());
+        ids.insert(id);
+        id
+    })
+}
+
+fn category_id(c: &Category) -> &'static str {
+    use lisette_client::items::Kind;
+    match c {
+        Category::All => "cat-all",
+        Category::Favorites => "cat-favorites",
+        Category::NoFolder => "cat-no-folder",
+        Category::Kind(k) => match k {
+            Kind::Login => "cat-logins",
+            Kind::Note => "cat-notes",
+            Kind::Card => "cat-cards",
+            Kind::Identity => "cat-identities",
+            Kind::SshKey => "cat-ssh-keys",
+            Kind::Other => "cat-other",
+        },
+        Category::Folder(id) => static_id(format!("cat-folder-{id}")),
+        Category::Collection(id) => static_id(format!("cat-collection-{id}")),
+    }
+}
+
+/// The sidebar: all items, favorites, kinds, folders, collections, each
+/// with its count. Choosing one clears the search.
+fn sidebar() -> impl IntoElement {
+    let items = computed(move || {
+        ui().with(|u| u.version);
+        state::sidebar()
+    });
+    scroll().w(px(190.0)).child(dynamic(move || {
+        let mut col = view().gap_1().p_2();
+        for item in items.get() {
+            if let Some(h) = item.heading {
+                col = col.child(muted(h).into_element());
+            }
+            let c = item.category.clone();
+            let chosen = c.clone();
+            col = col.child(
+                button()
+                    .on_press(move || {
+                        list_state().update(|l| {
+                            l.category = c.clone();
+                            l.query.clear();
+                            l.selected = 0;
+                        })
+                    })
+                    .test_id(category_id(&item.category))
+                    .flex_row()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(move || theme().radius)
+                    .bg(move || {
+                        if list_state().with(|l| l.category == chosen) {
+                            theme().muted
+                        } else {
+                            theme().background
+                        }
+                    })
+                    .child(
+                        text(item.label.clone())
+                            .text_color(move || theme().foreground)
+                            .truncate(),
+                    )
+                    .child(muted(item.count.to_string())),
+            );
+        }
+        col.into_element()
+    }))
+}
 
 fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl IntoElement {
     let entry = computed(move || rows.with(|r| r.get(at.index()).cloned()));

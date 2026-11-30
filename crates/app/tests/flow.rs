@@ -65,7 +65,12 @@ fn sign_in_search_select_lock_and_unlock_locally() {
     app_config.clipboard = lisette_app::clipboard::Clipboard::memory();
     configure(app_config);
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<App>())).unwrap();
+    // The desktop window's size: the default viewport is phone-sized and
+    // culls the details pane.
+    let mut engine = EngineConfig::new(Root::of::<App>());
+    engine.viewport =
+        nsh_core::prelude::size(nsh_core::prelude::px(1080.0), nsh_core::prelude::px(640.0));
+    let mut app = Headless::start(engine).unwrap();
     app.wait_for("text:Sign in to Bitwarden").unwrap();
 
     // Sign in with the KDF given, so no prelogin request is made.

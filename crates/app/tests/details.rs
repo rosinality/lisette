@@ -76,7 +76,7 @@ fn reveal_copy_clear_totp_notes_and_auto_lock() {
     // culls the details pane's buttons.
     let mut engine = EngineConfig::new(Root::of::<App>());
     engine.viewport =
-        nsh_core::prelude::size(nsh_core::prelude::px(900.0), nsh_core::prelude::px(600.0));
+        nsh_core::prelude::size(nsh_core::prelude::px(1080.0), nsh_core::prelude::px(640.0));
     let mut app = Headless::start(engine).unwrap();
     wait(&mut app, "text:Sign in to Bitwarden");
     app.type_text("id:email", "test@bitwarden.com").unwrap();

@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// What kind of item it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// A website or app login.
     Login,
@@ -40,6 +40,28 @@ impl Kind {
             4 => Self::Identity,
             5 => Self::SshKey,
             _ => Self::Other,
+        }
+    }
+
+    /// The kinds, in the order the sidebar lists them.
+    pub const ALL: [Kind; 6] = [
+        Kind::Login,
+        Kind::Note,
+        Kind::Card,
+        Kind::Identity,
+        Kind::SshKey,
+        Kind::Other,
+    ];
+
+    /// The plural label, for the sidebar.
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::Login => "Logins",
+            Self::Note => "Secure notes",
+            Self::Card => "Cards",
+            Self::Identity => "Identities",
+            Self::SshKey => "SSH keys",
+            Self::Other => "Other items",
         }
     }
 
@@ -77,7 +99,54 @@ pub struct Entry {
     pub has_notes: bool,
     /// Whether it is a favorite.
     pub favorite: bool,
+    /// Its folder, if it is in one.
+    pub folder_id: Option<String>,
+    /// The collections it is in (organization items).
+    pub collection_ids: Vec<String>,
     lower: String,
+    name_lower: String,
+}
+
+/// A folder or a collection, with its decrypted name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// Its id.
+    pub id: String,
+    /// Decrypted name ("(undecryptable)" when it fails).
+    pub name: String,
+}
+
+/// Where the list looks when nothing is searched for. A search always
+/// looks at every item: finding an item should not depend on where one
+/// happens to be.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum Category {
+    /// Every item.
+    #[default]
+    All,
+    /// Favorites.
+    Favorites,
+    /// One kind of item.
+    Kind(Kind),
+    /// One folder.
+    Folder(String),
+    /// Items in no folder.
+    NoFolder,
+    /// One collection.
+    Collection(String),
+}
+
+impl Category {
+    fn holds(&self, e: &Entry) -> bool {
+        match self {
+            Category::All => true,
+            Category::Favorites => e.favorite,
+            Category::Kind(k) => e.kind == *k,
+            Category::Folder(id) => e.folder_id.as_deref() == Some(id.as_str()),
+            Category::NoFolder => e.folder_id.is_none(),
+            Category::Collection(id) => e.collection_ids.iter().any(|c| c == id),
+        }
+    }
 }
 
 /// The unlocked vault: the encrypted items, the keys, and the list.
@@ -85,6 +154,60 @@ pub struct Vault {
     items: Vec<Value>,
     keys: Keys,
     entries: Vec<Entry>,
+    folders: Vec<Group>,
+    collections: Vec<Group>,
+}
+
+/// Decrypts the names of a sync's folders (user key) or collections (their
+/// organization's key), sorted by name.
+fn groups(sync: &Value, list: &str, keys: &Keys) -> Vec<Group> {
+    let mut out: Vec<Group> = sync
+        .get(list)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let id = str_field(g, "id")?.to_owned();
+            let key = match str_field(g, "organizationId") {
+                Some(org) => keys.orgs.get(org),
+                None => Some(&keys.user),
+            };
+            let name = key
+                .zip(str_field(g, "name").and_then(|n| n.parse::<EncString>().ok()))
+                .and_then(|(k, n)| n.decrypt_to_string(k).ok())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "(undecryptable)".into());
+            Some(Group { id, name })
+        })
+        .collect();
+    out.sort_by_key(|g| g.name.to_lowercase());
+    out
+}
+
+/// How well an entry matches the query's words: lower is better, `None`
+/// is no match. Every word must appear in the name, username or host; the
+/// name counts most, its start most of all.
+fn rank(e: &Entry, words: &[String]) -> Option<u8> {
+    if !words.iter().all(|w| e.lower.contains(w.as_str())) {
+        return None;
+    }
+    let first = &words[0];
+    let whole = words.join(" ");
+    Some(if e.name_lower == whole {
+        0
+    } else if e.name_lower.starts_with(first.as_str()) {
+        1
+    } else if e
+        .name_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|part| part.starts_with(first.as_str()))
+    {
+        2
+    } else if e.name_lower.contains(first.as_str()) {
+        3
+    } else {
+        4
+    })
 }
 
 fn decrypt_field(
@@ -157,9 +280,10 @@ impl Vault {
                         enc.decrypt_to_string(key.as_ref()).ok()
                     })
                     .and_then(|u| host_of(&u));
+                let name_lower = name.to_lowercase();
                 let lower = format!(
                     "{} {} {}",
-                    name.to_lowercase(),
+                    name_lower,
                     username.as_deref().unwrap_or("").to_lowercase(),
                     host.as_deref().unwrap_or("")
                 );
@@ -176,7 +300,16 @@ impl Vault {
                         .get("favorite")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    folder_id: str_field(item, "folderId").map(str::to_owned),
+                    collection_ids: item
+                        .get("collectionIds")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|c| c.as_str().map(str::to_owned))
+                        .collect(),
                     lower,
+                    name_lower,
                 }
             })
             .collect();
@@ -185,11 +318,40 @@ impl Vault {
                 .cmp(&a.favorite)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
+        let folders = groups(sync, "folders", &keys);
+        let collections = groups(sync, "collections", &keys);
         Self {
             items,
             keys,
             entries,
+            folders,
+            collections,
         }
+    }
+
+    /// The folders, by name.
+    pub fn folders(&self) -> &[Group] {
+        &self.folders
+    }
+
+    /// The collections, by name.
+    pub fn collections(&self) -> &[Group] {
+        &self.collections
+    }
+
+    /// How many entries a category holds.
+    pub fn count(&self, category: &Category) -> usize {
+        self.entries.iter().filter(|e| category.holds(e)).count()
+    }
+
+    /// What the list shows: with a query, the matches among **all** items,
+    /// best first ([`Vault::search`]); without one, the category's entries
+    /// in display order.
+    pub fn list(&self, category: &Category, query: &str) -> Vec<&Entry> {
+        if query.split_whitespace().next().is_some() {
+            return self.search(query);
+        }
+        self.entries.iter().filter(|e| category.holds(e)).collect()
     }
 
     /// The user key the vault was opened with.
@@ -208,13 +370,22 @@ impl Vault {
     }
 
     /// Entries whose name, username or host contain every word of `query`
-    /// (case-insensitive), in display order.
+    /// (case-insensitive), best match first: the name matching the query,
+    /// then names starting with it, then a word of the name starting with
+    /// it, then anywhere in the name, then the username or host. Ties keep
+    /// display order. An empty query gives every entry.
     pub fn search(&self, query: &str) -> Vec<&Entry> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        self.entries
+        if words.is_empty() {
+            return self.entries.iter().collect();
+        }
+        let mut hits: Vec<(u8, &Entry)> = self
+            .entries
             .iter()
-            .filter(|e| words.iter().all(|w| e.lower.contains(w.as_str())))
-            .collect()
+            .filter_map(|e| rank(e, &words).map(|r| (r, e)))
+            .collect();
+        hits.sort_by_key(|(r, _)| *r);
+        hits.into_iter().map(|(_, e)| e).collect()
     }
 
     fn item(&self, id: &str) -> Option<&Value> {

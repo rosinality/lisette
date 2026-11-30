@@ -27,7 +27,7 @@ use std::{
 use lisette_client::{
     Api, ApiError, Endpoints, LISETTE_MACOS, TwoFactorProvider,
     config::{AutoLock, Config},
-    items::{Entry, Vault},
+    items::{Category, Entry, Kind, Vault},
     session::{self, Offline, Opened, Prompts, ResyncError, UnlockError},
 };
 use lisette_core::Kdf;
@@ -286,6 +286,8 @@ pub(crate) fn follow_quick(page: Page) {
 pub(crate) struct ListState {
     pub query: String,
     pub selected: usize,
+    /// What the sidebar has chosen; a search ignores it.
+    pub category: Category,
 }
 
 pub(crate) fn list_state() -> Signal<ListState> {
@@ -414,7 +416,99 @@ fn take_password() -> Zeroizing<String> {
     STORE.with(|s| std::mem::take(&mut s.borrow_mut().password))
 }
 
-/// The entries matching the query, in display order.
+/// One line of the sidebar.
+#[derive(Clone, PartialEq)]
+pub(crate) struct SidebarItem {
+    pub category: Category,
+    pub label: String,
+    pub count: usize,
+    /// A heading to show above it ("Folders").
+    pub heading: Option<&'static str>,
+}
+
+/// The sidebar: every item, favorites, each kind present, the folders and
+/// the collections.
+pub(crate) fn sidebar() -> Vec<SidebarItem> {
+    STORE.with(|s| {
+        let s = s.borrow();
+        let Some(v) = s.vault.as_ref() else {
+            return Vec::new();
+        };
+        let item = |category: Category, label: String, heading| {
+            let count = v.count(&category);
+            SidebarItem {
+                category,
+                label,
+                count,
+                heading,
+            }
+        };
+        let mut out = vec![
+            item(Category::All, "All items".into(), None),
+            item(Category::Favorites, "Favorites".into(), None),
+        ];
+        let mut heading = Some("Kinds");
+        for k in Kind::ALL {
+            let i = item(Category::Kind(k), k.plural().into(), heading);
+            if i.count > 0 {
+                out.push(i);
+                heading = None;
+            }
+        }
+        let mut heading = Some("Folders");
+        for f in v.folders() {
+            out.push(item(
+                Category::Folder(f.id.clone()),
+                f.name.clone(),
+                heading,
+            ));
+            heading = None;
+        }
+        if !v.folders().is_empty() {
+            out.push(item(Category::NoFolder, "No folder".into(), None));
+        }
+        let mut heading = Some("Collections");
+        for c in v.collections() {
+            out.push(item(
+                Category::Collection(c.id.clone()),
+                c.name.clone(),
+                heading,
+            ));
+            heading = None;
+        }
+        out
+    })
+}
+
+/// What the list shows: the search's matches among all items, or the
+/// category's entries.
+pub(crate) fn list(category: &Category, query: &str) -> Vec<Entry> {
+    STORE.with(|s| {
+        s.borrow()
+            .vault
+            .as_ref()
+            .map(|v| v.list(category, query).into_iter().cloned().collect())
+            .unwrap_or_default()
+    })
+}
+
+/// Whether a category still exists in the vault (a sync may remove a
+/// folder).
+fn category_exists(category: &Category) -> bool {
+    STORE.with(|s| {
+        let s = s.borrow();
+        let Some(v) = s.vault.as_ref() else {
+            return false;
+        };
+        match category {
+            Category::Folder(id) => v.folders().iter().any(|f| &f.id == id),
+            Category::Collection(id) => v.collections().iter().any(|c| &c.id == id),
+            _ => true,
+        }
+    })
+}
+
+/// The entries matching the query among all items, best first.
 pub(crate) fn search(query: &str) -> Vec<Entry> {
     STORE.with(|s| {
         s.borrow()
@@ -1132,7 +1226,7 @@ fn start_sync(kind: SyncKind) {
 /// selected item. Returns a note when it was not taken.
 fn apply_sync(sync: &serde_json::Value) -> Option<String> {
     let before = list_state().with_untracked(|l| l.clone());
-    let selected_id = search(&before.query)
+    let selected_id = list(&before.category, &before.query)
         .get(before.selected)
         .map(|e| e.id.clone());
     let taken = STORE.with(|s| {
@@ -1164,12 +1258,20 @@ fn apply_sync(sync: &serde_json::Value) -> Option<String> {
         (o.to_cache(cfg.server, &email), o.synced_at())
     });
     let _ = cfg.config.save_cache(&cache);
-    let rows = search(&before.query);
+    let category = if category_exists(&before.category) {
+        before.category.clone()
+    } else {
+        Category::All
+    };
+    let rows = list(&category, &before.query);
     let selected = selected_id
         .and_then(|id| rows.iter().position(|e| e.id == id))
         .unwrap_or_else(|| before.selected.min(rows.len().saturating_sub(1)));
     batch(|| {
-        list_state().update(|l| l.selected = selected);
+        list_state().update(|l| {
+            l.selected = selected;
+            l.category = category;
+        });
         ui().update(|u| {
             u.version += 1;
             u.synced_at = Some(synced_at);

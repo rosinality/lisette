@@ -22,7 +22,7 @@ fn main() -> impl std::process::Termination {
         platform::AppSource::Rust(platform::Root::of::<App>()),
         platform::AppOptions {
             title: "lisette".to_owned(),
-            size: (900, 600),
+            size: (1080, 640),
             ..Default::default()
         },
     )

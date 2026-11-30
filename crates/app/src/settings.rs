@@ -1,6 +1,8 @@
 //! The Settings window: the quick-access shortcut (none by default; shortcut
-//! keys are crowded, so it is the person's to choose).
+//! keys are crowded, so it is the person's to choose) and when the vault
+//! locks by itself.
 
+use lisette_client::config::AutoLock;
 use nsh_base::{button, input, theme};
 use nsh_core::{desktop::WindowKind, element::desktop::window, prelude::*};
 
@@ -11,7 +13,7 @@ pub(crate) fn settings_window() -> impl IntoElement {
         .id("settings")
         .kind(WindowKind::Dialog)
         .title("lisette Settings")
-        .default_size(size(px(460.0), px(220.0)))
+        .default_size(size(px(520.0), px(360.0)))
         .open(move || settings().with(|s| s.open))
         .on_open_change(|c| {
             if !c.open {
@@ -65,6 +67,7 @@ pub(crate) fn settings_window() -> impl IntoElement {
                     text("It opens quick access from any app. Use Command, Control or Option.")
                         .text_color(move || theme().muted_foreground),
                 )
+                .child(auto_lock_section())
         })
 }
 
@@ -155,4 +158,58 @@ fn small(label: &'static str, test: &'static str, f: impl Fn() + 'static) -> imp
         .border_1()
         .border_color(move || theme().input)
         .child(text(label).text_color(move || theme().foreground))
+}
+
+/// Auto-lock: one button per choice, the one in force marked.
+fn auto_lock_section() -> impl IntoElement {
+    let current = move || {
+        settings().with(|s| s.version);
+        state::auto_lock_choice()
+    };
+    let mut row = view().flex_row().flex_wrap().gap_2();
+    for choice in AutoLock::CHOICES {
+        let test: &'static str = match choice {
+            AutoLock::Never => "auto-lock-never",
+            AutoLock::Minutes(m) => Box::leak(format!("auto-lock-{m}").into_boxed_str()),
+        };
+        row = row.child(
+            button()
+                .on_press(move || state::set_auto_lock(choice))
+                .test_id(test)
+                .px_3()
+                .py_1()
+                .rounded(move || theme().radius)
+                .border_1()
+                .border_color(move || theme().input)
+                .bg(move || {
+                    if current() == Some(choice) {
+                        theme().muted
+                    } else {
+                        theme().background
+                    }
+                })
+                .child(text(choice.label()).text_color(move || theme().foreground)),
+        );
+    }
+    view()
+        .gap_2()
+        .pt_3()
+        .child(text("Lock after the Mac is idle for").text_color(move || theme().foreground))
+        .child(row)
+        .child(
+            text(move || {
+                settings()
+                    .with(|s| s.auto_lock_note.clone())
+                    .unwrap_or_else(|| match current() {
+                        Some(c) => format!("Now: {}.", c.label()),
+                        None => "Now: 15 minutes (the default).".to_owned(),
+                    })
+            })
+            .test_id("auto-lock-note")
+            .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text("It also locks when the Mac sleeps, and on Lock (⌘L).")
+                .text_color(move || theme().muted_foreground),
+        )
 }

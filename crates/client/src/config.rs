@@ -10,10 +10,55 @@
 //! - `email`: the last account signed in with, to fill the sign-in form.
 //! - `vault.json`: the synced vault sealed with the user key
 //!   ([`crate::session::Offline`]); created with mode 0600.
+//! - `auto-lock`: minutes of idle time before the vault locks, or `never`.
 
 use std::path::{Path, PathBuf};
 
 use lisette_core::{Kdf, kdf::normalize_email};
+
+/// When the vault locks by itself (it always locks when the Mac sleeps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoLock {
+    /// After this many minutes without keyboard or mouse use.
+    Minutes(u32),
+    /// Only when the Mac sleeps, on Lock, or on quit.
+    Never,
+}
+
+impl AutoLock {
+    /// The choices offered.
+    pub const CHOICES: [AutoLock; 6] = [
+        AutoLock::Minutes(5),
+        AutoLock::Minutes(15),
+        AutoLock::Minutes(30),
+        AutoLock::Minutes(60),
+        AutoLock::Minutes(240),
+        AutoLock::Never,
+    ];
+
+    /// A short label: "15 minutes", "1 hour", "Never".
+    pub fn label(self) -> String {
+        match self {
+            AutoLock::Never => "Never".into(),
+            AutoLock::Minutes(m) if m % 60 == 0 && m >= 60 => {
+                let h = m / 60;
+                format!("{h} hour{}", if h == 1 { "" } else { "s" })
+            }
+            AutoLock::Minutes(m) => format!("{m} minute{}", if m == 1 { "" } else { "s" }),
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "never" => Some(AutoLock::Never),
+            t => t
+                .parse::<u32>()
+                .ok()
+                .filter(|m| (1..=24 * 60).contains(m))
+                .map(AutoLock::Minutes),
+        }
+    }
+}
 
 /// The settings directory.
 #[derive(Debug, Clone)]
@@ -155,6 +200,22 @@ impl Config {
         }
     }
 
+    /// The chosen auto-lock, if one was chosen and the file reads as one
+    /// (anything else means the default, never "never").
+    pub fn auto_lock(&self) -> Option<AutoLock> {
+        std::fs::read_to_string(self.dir.join("auto-lock"))
+            .ok()
+            .and_then(|t| AutoLock::parse(&t))
+    }
+
+    /// Saves the auto-lock choice.
+    pub fn save_auto_lock(&self, choice: AutoLock) -> Result<(), String> {
+        match choice {
+            AutoLock::Never => self.write("auto-lock", "never\n"),
+            AutoLock::Minutes(m) => self.write("auto-lock", &format!("{m}\n")),
+        }
+    }
+
     /// Whether Touch ID unlock is on for the account. Only a marker: the key
     /// itself is in the Keychain, read only after Touch ID.
     pub fn touch_id(&self, server: &str, email: &str) -> bool {
@@ -245,6 +306,25 @@ mod tests {
                 .count(),
             2
         );
+        std::fs::remove_dir_all(c.dir()).unwrap();
+    }
+
+    #[test]
+    fn auto_lock_round_trip_and_bad_files() {
+        let c = temp();
+        assert_eq!(c.auto_lock(), None);
+        for choice in AutoLock::CHOICES {
+            c.save_auto_lock(choice).unwrap();
+            assert_eq!(c.auto_lock(), Some(choice));
+        }
+        // Anything unreadable falls back to the default, never to "never".
+        for bad in ["", "0", "abc", "nevermore", "-5", "100000"] {
+            std::fs::write(c.dir().join("auto-lock"), bad).unwrap();
+            assert_eq!(c.auto_lock(), None, "{bad:?}");
+        }
+        assert_eq!(AutoLock::Minutes(60).label(), "1 hour");
+        assert_eq!(AutoLock::Minutes(240).label(), "4 hours");
+        assert_eq!(AutoLock::Minutes(15).label(), "15 minutes");
         std::fs::remove_dir_all(c.dir()).unwrap();
     }
 

@@ -26,7 +26,7 @@ use std::{
 
 use lisette_client::{
     Api, ApiError, Endpoints, LISETTE_MACOS, TwoFactorProvider,
-    config::Config,
+    config::{AutoLock, Config},
     items::{Entry, Vault},
     session::{self, Offline, Opened, Prompts, ResyncError, UnlockError},
 };
@@ -56,6 +56,9 @@ pub struct AppConfig {
     pub clipboard_clear: Duration,
     /// How long without keyboard or mouse use before the vault locks.
     pub auto_lock: Duration,
+    /// Count idle time across the whole Mac (the app sets this) instead of
+    /// only use of lisette's own windows (tests).
+    pub mac_idle: bool,
     /// Where the refresh token is kept.
     pub tokens: TokenStore,
     /// How often an unlocked vault checks the server for changes.
@@ -68,7 +71,7 @@ pub struct AppConfig {
 
 impl AppConfig {
     /// The defaults: the system clipboard cleared after 30 s, auto-lock
-    /// after 10 minutes, and the refresh token in memory only (the app
+    /// after 15 idle minutes (unless chosen in Settings), and the refresh token in memory only (the app
     /// chooses the Keychain; tests never touch it).
     pub fn new(endpoints: Endpoints, server: &'static str, config: Config) -> Self {
         Self {
@@ -77,7 +80,8 @@ impl AppConfig {
             config,
             clipboard: Clipboard::Native,
             clipboard_clear: Duration::from_secs(30),
-            auto_lock: Duration::from_secs(10 * 60),
+            auto_lock: Duration::from_secs(15 * 60),
+            mac_idle: false,
             tokens: TokenStore::memory(),
             sync_interval: Duration::from_secs(15 * 60),
             biometrics: Biometrics::none(),
@@ -494,21 +498,46 @@ fn stop_session(s: &mut Store) {
     }
 }
 
-/// Starts the inactivity ticker. It runs under the root owner and counts
-/// ticks since the last keyboard or mouse use ([`activity`]).
+/// The auto-lock in force: the one chosen in Settings, or the default.
+pub(crate) fn auto_lock_choice() -> Option<AutoLock> {
+    app_config().config.auto_lock()
+}
+
+fn auto_lock_limit() -> Option<Duration> {
+    match auto_lock_choice() {
+        Some(AutoLock::Never) => None,
+        Some(AutoLock::Minutes(m)) => Some(Duration::from_secs(u64::from(m) * 60)),
+        None => Some(app_config().auto_lock),
+    }
+}
+
+/// Starts (or restarts, with the current choice) the inactivity ticker. It
+/// runs under the root owner. With [`AppConfig::mac_idle`] it reads the
+/// Mac's idle time; otherwise it counts ticks since the last use of
+/// lisette's windows ([`activity`]).
 fn start_auto_lock() {
-    let limit = app_config().auto_lock;
-    let tick = (limit / 10).max(Duration::from_secs(1));
+    let cfg = app_config();
+    let Some(limit) = auto_lock_limit() else {
+        if let Some(old) = STORE.with(|s| s.borrow_mut().idle_task.take()) {
+            old.cancel();
+        }
+        return;
+    };
+    let tick = (limit / 30).clamp(Duration::from_secs(1), Duration::from_secs(30));
     let ticks_to_lock = (limit.as_millis() / tick.as_millis()).max(1) as u32;
     STORE.with(|s| s.borrow_mut().idle_ticks = 0);
-    on_root(|| {
+    on_root(move || {
         let task = set_interval(tick, move || {
-            let idle = STORE.with(|s| {
+            let ticks = STORE.with(|s| {
                 let mut s = s.borrow_mut();
                 s.idle_ticks += 1;
                 s.idle_ticks
             });
-            if idle >= ticks_to_lock {
+            let idle_enough = match cfg.mac_idle.then(crate::idle::mac_idle).flatten() {
+                Some(idle) => idle >= limit,
+                None => ticks >= ticks_to_lock,
+            };
+            if idle_enough {
                 lock();
             }
         });
@@ -1293,10 +1322,35 @@ pub(crate) struct Settings {
     pub shortcut: Option<String>,
     /// What happened to the last change, or why the saved one is not active.
     pub note: Option<String>,
+    /// What the last auto-lock change did.
+    pub auto_lock_note: Option<String>,
+    /// Moves on when a saved setting changes, for views that read files.
+    pub version: u64,
 }
 
 pub(crate) fn settings() -> Signal<Settings> {
     global::<Settings>()
+}
+
+/// Chooses when the vault locks by itself, and applies it at once.
+pub(crate) fn set_auto_lock(choice: AutoLock) {
+    let cfg = app_config();
+    let note = match cfg.config.save_auto_lock(choice) {
+        Ok(()) => match choice {
+            AutoLock::Never => {
+                "lisette locks only when the Mac sleeps, on Lock (⌘L), or on quit.".to_owned()
+            }
+            m => format!("lisette locks after {} without use of the Mac.", m.label()),
+        },
+        Err(e) => format!("Not saved: {e}"),
+    };
+    settings().update(|s| {
+        s.auto_lock_note = Some(note);
+        s.version += 1;
+    });
+    if ui().with_untracked(|u| u.page) == Page::Vault {
+        start_auto_lock();
+    }
 }
 
 /// Opens the Settings window.

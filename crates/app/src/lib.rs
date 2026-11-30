@@ -7,6 +7,7 @@
 pub mod biometrics;
 pub mod clipboard;
 mod focus;
+mod idle;
 mod provider;
 mod quick;
 mod settings;

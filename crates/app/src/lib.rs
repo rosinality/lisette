@@ -15,10 +15,12 @@ pub mod tokens;
 use lisette_core::Kdf;
 use nsh_base::{button, input, theme};
 use nsh_core::{
-    desktop::MenuRole,
+    desktop::{MenuRole, QuitMode},
     element::{
         KeyOptions, Position,
-        desktop::{MenuItem, set_application_menu, window},
+        desktop::{
+            MenuItem, on_reopen, set_application_menu, set_quit_mode, set_tray, tray, window,
+        },
         on_host_event,
     },
     keymap::When,
@@ -57,6 +59,7 @@ pub fn App() -> impl IntoElement {
                 MenuItem::role(MenuRole::About),
                 MenuItem::separator(),
                 MenuItem::new("Quick Access").on_select(state::open_quick),
+                MenuItem::new("Open lisette").on_select(state::show_main),
                 MenuItem::separator(),
                 MenuItem::role(MenuRole::Hide),
                 MenuItem::role(MenuRole::HideOthers),
@@ -87,12 +90,40 @@ pub fn App() -> impl IntoElement {
             ],
         ),
     ]);
+    // Closing the window keeps lisette in the menu bar; Quit quits.
+    set_quit_mode(QuitMode::Explicit);
+    on_reopen(state::show_main);
+    effect(move || {
+        let open = page.get() == Page::Vault;
+        set_tray(
+            tray().icon(TRAY_ICON).tooltip("lisette").menu([
+                MenuItem::new("Quick Access").on_select(state::open_quick),
+                MenuItem::new("Open lisette").on_select(state::show_main),
+                MenuItem::separator(),
+                MenuItem::new("Sync Now")
+                    .disabled(!open)
+                    .on_select(state::sync_now),
+                MenuItem::new("Lock").disabled(!open).on_select(state::lock),
+                MenuItem::separator(),
+                MenuItem::role(MenuRole::Quit).label("Quit lisette"),
+            ]),
+        );
+    });
     view().child(main_window(page)).child(quick::quick_window())
 }
+
+/// The menu bar icon: a key, drawn as a template (macOS colors it).
+const TRAY_ICON: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAxNiAxNicgd2lkdGg9JzE2JyBoZWlnaHQ9JzE2Jz48Y2lyY2xlIGN4PSc1JyBjeT0nOCcgcj0nMy4yJyBmaWxsPSdub25lJyBzdHJva2U9J2JsYWNrJyBzdHJva2Utd2lkdGg9JzEuNicvPjxwYXRoIGQ9J004LjIgOEgxNC41TTEyIDhWMTAuNU0xNC41IDhWMTEnIHN0cm9rZT0nYmxhY2snIHN0cm9rZS13aWR0aD0nMS42JyBzdHJva2UtbGluZWNhcD0ncm91bmQnIGZpbGw9J25vbmUnLz48L3N2Zz4=";
 
 fn main_window(page: Memo<Page>) -> impl IntoElement {
     window()
         .id("main")
+        .open(move || state::main_shown().with(|m| m.0))
+        .on_open_change(|c| {
+            if !c.open {
+                state::main_shown().set(state::MainShown(false));
+            }
+        })
         .title("lisette")
         .default_size(size(px(900.0), px(600.0)))
         .content(move || {

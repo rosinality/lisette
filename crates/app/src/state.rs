@@ -183,6 +183,32 @@ pub(crate) fn quick() -> Signal<Quick> {
     global::<Quick>()
 }
 
+/// Whether the main window is open. Closing it keeps lisette running in the
+/// menu bar (with the vault as it was, auto-lock still counting).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct MainShown(pub bool);
+
+impl Default for MainShown {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+pub(crate) fn main_shown() -> Signal<MainShown> {
+    global::<MainShown>()
+}
+
+/// Shows the main window: opens it again, or brings it to the front.
+pub(crate) fn show_main() {
+    if main_shown().with_untracked(|m| m.0) {
+        let _ = nsh_core::element::desktop::open_window(
+            nsh_core::element::desktop::window().id("main"),
+        );
+    } else {
+        main_shown().set(MainShown(true));
+    }
+}
+
 /// Opens the quick-access window with an empty search, remembering which
 /// app was in front.
 pub(crate) fn open_quick() {

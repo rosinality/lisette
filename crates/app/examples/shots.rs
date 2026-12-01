@@ -5,7 +5,11 @@
 //! Keychain, the clipboard nor Charlotte.
 //!
 //! cargo run -p lisette-app --features shots --example shots -- \
-//!     [vault|signin|locked] [light|dark] [row] [query]
+//!     [vault|signin|locked|edit] [light|dark] [row] [query]
+//!
+//! Environment: SHOT_TOUCH_ID=1 (fake Touch ID, turned on), SHOT_OPEN=
+//! settings|generator|quick, SHOT_ASK=1 (the re-prompt asks),
+//! SHOT_HISTORY=1 (history shown), SHOT_SYNC_NOTE=<text>.
 
 #[path = "../tests/routed/mod.rs"]
 mod routed;
@@ -139,6 +143,9 @@ fn main() -> impl std::process::Termination {
     let mut cfg = AppConfig::new(endpoints, "shots", Config::new(&dir));
     cfg.clipboard = Clipboard::memory();
     cfg.tokens = TokenStore::memory();
+    if env("SHOT_TOUCH_ID").is_some() {
+        cfg.biometrics = lisette_app::biometrics::Biometrics::fake();
+    }
     cfg.demo = Some(Demo {
         email: "test@bitwarden.com".into(),
         kdf: "pbkdf2:600000".into(),
@@ -148,6 +155,11 @@ fn main() -> impl std::process::Termination {
         lock: page == "locked",
         stay_signed_out: page == "signin",
         edit: page == "edit",
+        touch_id: env("SHOT_TOUCH_ID").is_some(),
+        open: env("SHOT_OPEN").unwrap_or_default(),
+        ask: env("SHOT_ASK").is_some(),
+        show_history: env("SHOT_HISTORY").is_some(),
+        sync_note: env("SHOT_SYNC_NOTE"),
     });
     configure(cfg);
     if let Some(req) = std::env::var_os("LISETTE_SHOT_REQ") {
@@ -163,6 +175,10 @@ fn main() -> impl std::process::Termination {
             ..Default::default()
         },
     )
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
 /// Takes a picture of window `id` into `out` whenever `req` holds

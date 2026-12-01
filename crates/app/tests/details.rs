@@ -164,6 +164,15 @@ fn reveal_copy_clear_totp_notes_and_auto_lock() {
         "{copied} vs {shown}"
     );
 
+    // The website's button opens it in the browser.
+    assert!(app.screen().opened_urls().is_empty());
+    app.press("id:open-website").unwrap();
+    app.wait_until("website opened", Duration::from_secs(5), |s| {
+        !s.opened_urls().is_empty()
+    })
+    .unwrap();
+    assert_eq!(app.screen().opened_urls(), ["https://mail.example.com"]);
+
     // Notes on demand.
     assert!(!app.screen().shows("recovery codes"));
     app.press("id:show-notes").unwrap();

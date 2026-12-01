@@ -204,6 +204,30 @@ pub(crate) fn secondary(
         .child(text(label).text_color(color::TEXT))
 }
 
+/// [`secondary`] with an icon before its label.
+pub(crate) fn secondary_icon(
+    glyph: Icon,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    button()
+        .on_press(on_press)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px_4()
+        .py_2()
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::CARD)
+        .hover(|s| s.bg(color::HOVER))
+        .active(|s| s.opacity(0.75))
+        .child(icon(glyph, 16.0, || color::ACCENT))
+        .child(text(label).text_color(color::TEXT))
+}
+
 /// A bordered button with an icon before its label.
 pub(crate) fn with_icon(
     glyph: Icon,

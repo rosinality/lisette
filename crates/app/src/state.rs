@@ -94,6 +94,22 @@ pub struct Demo {
     pub lock: bool,
     pub stay_signed_out: bool,
     pub edit: bool,
+    /// Turns Touch ID unlock on first (with fake biometrics).
+    pub touch_id: bool,
+    /// Opens "settings", "generator" or "quick" over the vault.
+    pub open: String,
+    /// Asks for the master password of the selected (re-prompt) item.
+    pub ask: bool,
+    /// Shows the selected item's password history.
+    pub show_history: bool,
+    /// A sync problem to show.
+    pub sync_note: Option<String>,
+}
+
+/// Dev only: whether the demo shows the password history.
+#[cfg(feature = "shots")]
+pub(crate) fn demo_shows_history() -> bool {
+    app_config().demo.is_some_and(|d| d.show_history)
 }
 
 #[cfg(feature = "shots")]
@@ -112,8 +128,23 @@ pub(crate) fn run_demo() {
                 l.query = d.query.clone();
                 l.selected = d.select;
             });
-            if d.lock {
+            if d.touch_id {
+                toggle_touch_id();
+            }
+            if d.lock && !d.touch_id {
                 lock();
+            }
+            if d.ask {
+                ask_selected();
+            }
+            if let Some(n) = d.sync_note.clone() {
+                ui().update(|u| u.sync_note = Some(n));
+            }
+            match d.open.as_str() {
+                "settings" => open_settings(),
+                "generator" => open_generator(),
+                "quick" => open_quick(),
+                _ => {}
             }
             if d.edit {
                 let id = list(&Category::All, &d.query)
@@ -125,6 +156,15 @@ pub(crate) fn run_demo() {
             }
         }
     });
+    // Locks once Touch ID unlock is on, to show the lock page with it.
+    if d.lock && d.touch_id {
+        let locked = std::cell::Cell::new(false);
+        effect(move || {
+            if ui().with(|u| u.touch_id_on) && !locked.replace(true) {
+                lock();
+            }
+        });
+    }
 }
 
 impl AppConfig {

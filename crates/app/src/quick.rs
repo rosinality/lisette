@@ -7,7 +7,7 @@
 
 use nsh_base::{button, input};
 
-use crate::look::color;
+use crate::look::{self, Icon, color};
 use nsh_core::{
     desktop::{WindowCloseCause, WindowKind},
     element::KeyOptions,
@@ -107,44 +107,67 @@ fn search_view() -> impl IntoElement {
         .flex_1()
         .gap_2()
         .child(
-            input()
-                .placeholder("Search the vault".to_owned())
-                .test_id("quick-search")
-                .auto_focus(true)
-                .px_3()
-                .py_2()
-                .border_1()
-                .border_color(color::BORDER)
-                .rounded(px(7.0))
-                .text_color(color::TEXT)
-                .value(move || quick().with(|q| q.query.clone()))
-                .on_change(|s: &str| {
-                    quick().update(|q| {
-                        q.query = s.to_owned();
-                        q.selected = 0;
-                        q.note = None;
-                    })
-                }),
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .pl_3()
+                .rounded(px(8.0))
+                .bg(color::FIELD)
+                .child(look::icon(Icon::Search, 16.0, || color::MUTED))
+                .child(
+                    input()
+                        .placeholder("Search the vault".to_owned())
+                        .test_id("quick-search")
+                        .auto_focus(true)
+                        .flex_1()
+                        .py_2()
+                        .pr_3()
+                        .text_color(color::TEXT)
+                        .value(move || quick().with(|q| q.query.clone()))
+                        .on_change(|s: &str| {
+                            quick().update(|q| {
+                                q.query = s.to_owned();
+                                q.selected = 0;
+                                q.note = None;
+                            })
+                        }),
+                ),
         )
-        .child(dynamic(move || {
-            let list = rows.get();
-            let mut v = view().flex_1().gap_1();
-            if list.is_empty() {
-                v = v.child(muted_text(|| "No matches.".into()));
-            }
-            for (i, row) in list.into_iter().enumerate() {
-                v = v.child(row_view(i, row));
-            }
-            v.into_element()
-        }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_hidden()
+                .child(dynamic(move || {
+                    let list = rows.get();
+                    let mut v = view().gap(px(2.0));
+                    if list.is_empty() {
+                        v = v.child(muted_text(|| "No matches.".into()));
+                    }
+                    for (i, row) in list.into_iter().enumerate() {
+                        v = v.child(row_view(i, row));
+                    }
+                    v.into_element()
+                })),
+        )
         .child(
             text(move || quick().with(|q| q.note.clone().unwrap_or_default()))
                 .test_id("quick-note")
                 .text_color(color::DANGER),
         )
-        .child(muted_text(|| {
-            "Enter copies the password · ⌘U the username · ⌘T the code · Esc closes".into()
-        }))
+        .child(
+            view()
+                .flex_none()
+                .pt_1()
+                .border_t_1()
+                .border_color(color::BORDER)
+                .child(
+                    text("Return copies the password · ⌘U the username · ⌘T the code · Esc closes")
+                        .text_xs()
+                        .text_color(color::MUTED),
+                ),
+        )
 }
 
 fn row_view(i: usize, row: Row) -> impl IntoElement {
@@ -152,21 +175,37 @@ fn row_view(i: usize, row: Row) -> impl IntoElement {
     let id = row.id.clone();
     button()
         .on_press(move || act(&id, Field::Password))
-        .px_3()
-        .py_2()
-        .rounded(px(7.0))
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .px_2()
+        .py(px(6.0))
+        .rounded(px(8.0))
         .bg(move || {
             if is_selected() {
                 color::SELECTED
             } else {
-                color::CARD
+                color::BACKGROUND
             }
         })
+        .hover(|s| s.bg(color::HOVER))
+        .child(look::tile(row.kind, &row.name, 28.0))
         .child(
             view()
-                .gap_1()
-                .child(text(row.name.clone()).text_color(color::TEXT))
-                .child(muted_text(move || row.detail.clone())),
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    text(row.name.clone())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color::TEXT)
+                        .truncate(),
+                )
+                .child(
+                    text(row.detail.clone())
+                        .text_sm()
+                        .text_color(color::MUTED)
+                        .truncate(),
+                ),
         )
 }
 

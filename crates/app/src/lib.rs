@@ -396,8 +396,11 @@ fn locked_page() -> impl IntoElement {
             .child(when(
                 move || ui().with(|u| u.touch_id_on && u.password_since_launch),
                 || {
-                    look::secondary("Unlock with Touch ID", state::unlock_touch_id)
-                        .child(look::icon(Icon::Fingerprint, 16.0, || color::ACCENT))
+                    look::secondary_icon(
+                        Icon::Fingerprint,
+                        "Unlock with Touch ID",
+                        state::unlock_touch_id,
+                    )
                 },
             ))
             .child(when(
@@ -1069,6 +1072,13 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
         notes.set(None);
         history.set(None);
     });
+    #[cfg(feature = "shots")]
+    effect(move || {
+        let shown = selected.with(|e| e.as_ref().map(|e| e.id.clone()));
+        if state::demo_shows_history() {
+            history.set(shown.map(|i| state::password_history(&i)));
+        }
+    });
     // The item asks for the master password before its secrets show.
     let locked = computed(move || {
         let approved = state::reprompt().with(|r| r.approved.clone());
@@ -1226,7 +1236,7 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                                     })
                                     .test_id("password-updated")
                                     .text_xs()
-                                    .text_color(color::FAINT)
+                                    .text_color(color::MUTED)
                                 })),
                             view()
                                 .flex_row()
@@ -1253,7 +1263,7 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                 let totp = move || {
                     when(secret(|e| e.has_totp), move || {
                         look::field_row(
-                            "one-time password",
+                            "verification code",
                             view()
                                 .flex_row()
                                 .items_center()
@@ -1390,7 +1400,7 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                                                         }
                                                     })
                                                     .text_xs()
-                                                    .text_color(color::FAINT),
+                                                    .text_color(color::MUTED),
                                                 ),
                                         )
                                         .child(look::action(

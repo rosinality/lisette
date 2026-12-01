@@ -7,3 +7,29 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
+
+# Tests sign in with real KDFs (PBKDF2 600 000 rounds, Argon2id): unoptimized
+# they take seconds per sign-in. Optimize the crypto (lisette-core and the
+# hash crates) even in dev builds; the rest stays quick to compile.
+[profile.dev.package.lisette-core]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.cbc]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3
+[profile.dev.package.cpufeatures]
+opt-level = 3

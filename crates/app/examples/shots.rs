@@ -96,6 +96,20 @@ fn main() -> impl std::process::Termination {
             None,
         ),
         login(
+            "google",
+            "Google",
+            "ada@gmail.example",
+            "https://accounts.google.com/signin",
+            None,
+        ),
+        login(
+            "google2",
+            "Google (plain)",
+            "ada@gmail.example",
+            "https://google.com",
+            None,
+        ),
+        login(
             "figma",
             "Figma",
             "ada@example.com",
@@ -186,7 +200,23 @@ fn icon_server() -> String {
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
     std::thread::spawn(move || {
         let png: &[u8] = include_bytes!("../../../assets/icon/AppIcon_160.png");
+        // SHOT_ICONS=<dir>: <dir>/<host>.bin answers for <host>.
+        let dir = std::env::var("SHOT_ICONS").ok();
         for req in server.incoming_requests() {
+            let host = req
+                .url()
+                .trim_start_matches('/')
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            if let Some(bytes) = dir
+                .as_ref()
+                .and_then(|d| std::fs::read(format!("{d}/icon-{host}.bin")).ok())
+            {
+                let _ = req.respond(tiny_http::Response::from_data(bytes));
+                continue;
+            }
             let known = ["github.com", "gitlab.com", "figma.com", "netflix.com"]
                 .iter()
                 .any(|h| req.url() == format!("/{h}/icon.png"));

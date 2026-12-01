@@ -9,7 +9,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -21,8 +21,9 @@ use nsh_core::prelude::*;
 
 use crate::state::{self, app_config, on_root, with_vault};
 
-/// How many icons are fetched at once.
-const WORKERS: usize = 4;
+/// How many icons are fetched at once (a site the service cannot reach
+/// holds one for about 15 s).
+const WORKERS: usize = 8;
 /// How many arrivals between two saves of the cache.
 const SAVE_EVERY: usize = 16;
 
@@ -77,13 +78,15 @@ pub(crate) fn uri(host: &str) -> Option<String> {
     ICONS.with(|i| i.borrow().uris.get(host).cloned())
 }
 
-/// The open vault's hosts that may be fetched.
-fn vault_hosts() -> BTreeSet<String> {
+/// The open vault's hosts that may be fetched, each once, in the list's
+/// order (favorites, then by name): what shows first is fetched first.
+fn vault_hosts() -> Vec<String> {
     with_vault(|v| {
+        let mut seen = HashSet::new();
         v.entries()
             .iter()
             .filter_map(|e| e.host.clone())
-            .filter(|h| icons::fetchable(h))
+            .filter(|h| icons::fetchable(h) && seen.insert(h.clone()))
             .collect()
     })
     .unwrap_or_default()
@@ -150,15 +153,17 @@ fn fetch(hosts: Vec<String>, base: String) {
                 if GENERATION.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                // A failure (no network, the service down) is not kept:
-                // the next refresh asks again.
-                let Ok(image) = result else { continue };
+                // A failure (no network, the service unable to reach the
+                // site) is asked again after a day, not at every sync.
                 ICONS.with(|i| {
                     let mut i = i.borrow_mut();
                     let Some(cache) = i.cache.as_mut() else {
                         return;
                     };
-                    cache.put(&host, image.as_deref(), now());
+                    match &result {
+                        Ok(image) => cache.put(&host, image.as_deref(), now()),
+                        Err(_) => cache.put_failed(&host, now()),
+                    }
                     if let Some(u) = cache.uri(&host) {
                         i.uris.insert(host.clone(), u);
                     }
@@ -185,7 +190,8 @@ fn fetch(hosts: Vec<String>, base: String) {
         });
         spawn(async move {
             let _ = blocking(move || {
-                let queue = Arc::new(Mutex::new(hosts));
+                // Taken from the end: reversed, the list's first come first.
+                let queue = Arc::new(Mutex::new(hosts.into_iter().rev().collect::<Vec<_>>()));
                 let agent = icons::agent();
                 let workers: Vec<_> = (0..WORKERS)
                     .map(|_| {

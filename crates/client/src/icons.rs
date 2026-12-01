@@ -16,6 +16,11 @@ use crate::items::Vault;
 /// is asked for again.
 pub const KEEP_SECS: u64 = 30 * 24 * 60 * 60;
 
+/// How long a failed fetch (the service unreachable, or unable to reach
+/// the site: it answers 503 after about 15 s) waits before it is tried
+/// again.
+pub const RETRY_SECS: u64 = 24 * 60 * 60;
+
 /// The largest icon taken.
 const MAX_BYTES: u64 = 256 * 1024;
 
@@ -84,6 +89,19 @@ impl IconCache {
         let image = image.map(|b| base64::engine::general_purpose::STANDARD.encode(b));
         self.hosts
             .insert(host.to_owned(), Cached { image, at: now });
+    }
+
+    /// Notes that fetching `host` failed at `now`: asked again after
+    /// [`RETRY_SECS`], not at every refresh. A known icon is kept.
+    pub fn put_failed(&mut self, host: &str, now: u64) {
+        let at = now.saturating_sub(KEEP_SECS).saturating_add(RETRY_SECS);
+        match self.hosts.get_mut(host) {
+            Some(c) if c.image.is_some() => c.at = at,
+            _ => {
+                self.hosts
+                    .insert(host.to_owned(), Cached { image: None, at });
+            }
+        }
     }
 
     /// Every host with an icon, and the icon as a `data:` URI.
@@ -259,5 +277,13 @@ mod tests {
         let (h, uri) = c.uris().next().unwrap();
         assert_eq!(h, "github.com");
         assert!(uri.starts_with("data:image/png;base64,"));
+        // A failure is asked again after a day, and keeps a known icon.
+        let t = 2_000_000_000;
+        c.put_failed("github.com", t);
+        assert!(!c.needs("github.com", t + RETRY_SECS - 1));
+        assert!(c.needs("github.com", t + RETRY_SECS));
+        assert_eq!(c.uris().count(), 1);
+        c.put_failed("down.example", t);
+        assert!(!c.needs("down.example", t + 1));
     }
 }

@@ -83,8 +83,8 @@ pub(crate) fn website(id: &str) -> Option<String> {
     state::website(id)
 }
 
-/// Copies a field of the item (cleared again as any copy is). False when
-/// the item has nothing there, and nothing was copied.
-pub(crate) fn act(id: &str, field: Field) -> bool {
+/// Copies a field of the item (cleared again as any copy is), or says why
+/// nothing was copied.
+pub(crate) fn act(id: &str, field: Field) -> state::Copied {
     state::copy(field, id)
 }

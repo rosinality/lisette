@@ -27,6 +27,7 @@ struct Items {
     by_id: BTreeMap<String, Value>,
     next: u32,
     writes: Vec<Value>,
+    syncs: u32,
 }
 
 fn stamp(n: u32) -> String {
@@ -51,6 +52,7 @@ fn handler(
     move |r| {
         let mut it = items.lock().unwrap();
         if r.path.starts_with("/api/sync") {
+            it.syncs += 1;
             let ciphers: Vec<Value> = it.by_id.values().cloned().collect();
             return Some((
                 200,
@@ -199,8 +201,10 @@ fn edit_save_conflict_new_item_and_lock() {
         json!(stamp(1))
     );
 
-    // Changed elsewhere meanwhile: the server refuses, the draft stays.
+    // Changed elsewhere meanwhile: the server refuses, the draft stays,
+    // and a sync brings the new version.
     items.lock().unwrap().by_id.get_mut("mail").unwrap()["revisionDate"] = json!(stamp(42));
+    let syncs = items.lock().unwrap().syncs;
     app.press("id:edit-item").unwrap();
     wait(&mut app, "id:edit-name");
     app.clear("id:edit-name").unwrap();
@@ -208,11 +212,28 @@ fn edit_save_conflict_new_item_and_lock() {
     app.press("id:edit-save").unwrap();
     wait(&mut app, "id:edit-error");
     assert!(app.screen().shows(
-        "The server refused the change: The cipher you are updating is out of date. Please save your work, sync your vault, and try again."
+        "Not saved: this item was changed elsewhere since you began editing. Your changes are still here; lisette syncs the new version. Cancel and edit again to start from it."
     ));
     assert_eq!(input(&app, "edit-name"), "Mail (mine)");
+    app.wait_until("synced after the refusal", Duration::from_secs(5), |s| {
+        items.lock().unwrap().syncs > syncs && s.count("text:syncing…") == Ok(0)
+    })
+    .unwrap();
     app.press("id:edit-cancel").unwrap();
     wait(&mut app, "id:edit-item");
+    // Edited again from the new version, it saves.
+    app.press("id:edit-item").unwrap();
+    wait(&mut app, "id:edit-name");
+    let writes = items.lock().unwrap().writes.len();
+    app.press("id:edit-save").unwrap();
+    app.wait_until("saved", Duration::from_secs(5), |s| {
+        items.lock().unwrap().writes.len() > writes && s.count("id:edit-name") == Ok(0)
+    })
+    .unwrap();
+    assert_eq!(
+        items.lock().unwrap().writes.last().unwrap()["lastKnownRevisionDate"],
+        json!(stamp(42))
+    );
 
     // New is refused over an open draft, which stays.
     app.press("id:edit-item").unwrap();

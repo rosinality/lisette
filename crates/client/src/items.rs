@@ -103,6 +103,9 @@ pub struct Entry {
     pub folder_id: Option<String>,
     /// The collections it is in (organization items).
     pub collection_ids: Vec<String>,
+    /// Bitwarden's "Master password re-prompt": its secrets (password,
+    /// code, notes) and editing need the master password again.
+    pub reprompt: bool,
     lower: String,
     name_lower: String,
 }
@@ -329,6 +332,7 @@ impl Vault {
                         .flatten()
                         .filter_map(|c| c.as_str().map(str::to_owned))
                         .collect(),
+                    reprompt: item.get("reprompt").and_then(Value::as_u64) == Some(1),
                     lower,
                     name_lower,
                 }

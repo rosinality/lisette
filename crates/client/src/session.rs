@@ -114,6 +114,10 @@ pub fn open(
     })
 }
 
+/// What sign-in says of an account in the newer format.
+const V2_REFUSED: &str = "This account uses Bitwarden's newer encryption (v2), which lisette \
+                          cannot open yet.";
+
 /// Why a newer sync was not taken in place of the vault in hand.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ResyncError {
@@ -122,6 +126,13 @@ pub enum ResyncError {
     /// master password, so only a new sign-in may take it.
     #[error("the account's keys changed since sign-in; sign in again")]
     KeysChanged,
+    /// The account moved to the newer (v2) encryption, which lisette
+    /// cannot open: the vault in hand stays as it was.
+    #[error(
+        "the account moved to Bitwarden's newer encryption (v2), which lisette cannot open \
+         yet; this vault stays as last synced"
+    )]
+    NewFormat,
     /// The sync does not decrypt with the user key in hand.
     #[error("the new sync does not decrypt with this vault's key ({0})")]
     Undecryptable(&'static str),
@@ -138,6 +149,33 @@ pub struct Offline {
     kdf: Kdf,
     salt: String,
     synced_at: u64,
+}
+
+/// Checks a master password locally (for an item's re-prompt): the master
+/// key it derives must open the wrapped user key. Opens nothing else.
+#[derive(Clone)]
+pub struct PasswordCheck {
+    wrapped_user_key: String,
+    kdf: Kdf,
+    salt: String,
+}
+
+impl PasswordCheck {
+    /// `Ok` when `password` is the account's master password.
+    pub fn verify(&self, password: &Zeroizing<String>) -> Result<(), UnlockError> {
+        let master_key = MasterKey::derive(password.as_bytes(), &self.salt, &self.kdf)
+            .map_err(|e| UnlockError::Other(e.to_string()))?;
+        let wrapped: EncString = self
+            .wrapped_user_key
+            .parse()
+            .map_err(|e: CryptoError| UnlockError::Other(e.to_string()))?;
+        lisette_core::unlock::decrypt_user_key(&wrapped, &master_key)
+            .map(drop)
+            .map_err(|e| match e {
+                CryptoError::InvalidMac => UnlockError::WrongPassword,
+                e => UnlockError::Other(e.to_string()),
+            })
+    }
 }
 
 /// The cache file's format version.
@@ -251,6 +289,9 @@ impl Offline {
         let profile = sync
             .get("profile")
             .ok_or(ResyncError::Undecryptable("no profile"))?;
+        if vault::account_format(profile.get("accountKeys")) == AccountFormat::V2 {
+            return Err(ResyncError::NewFormat);
+        }
         if profile.get("key").and_then(|k| k.as_str()) != Some(self.wrapped_user_key.as_str()) {
             return Err(ResyncError::KeysChanged);
         }
@@ -327,6 +368,16 @@ impl Offline {
         let (vault, mut offline) = self.resync(current, &sync)?;
         offline.synced_at = self.synced_at;
         Ok((vault, offline))
+    }
+
+    /// What checking the master password needs, to take off the UI thread
+    /// (the KDF is slow) while this stays in place.
+    pub fn password_check(&self) -> PasswordCheck {
+        PasswordCheck {
+            wrapped_user_key: self.wrapped_user_key.clone(),
+            kdf: self.kdf,
+            salt: self.salt.clone(),
+        }
     }
 
     /// Unlocks with the master password alone: derives the master key and
@@ -435,7 +486,12 @@ fn login_and_sync(
             ));
             if supported.is_empty() {
                 return Err(fail(
-                    "none of this account's two-step methods are supported yet".into(),
+                    format!(
+                        "lisette cannot do this account's two-step login yet ({}). It takes \
+                         an authenticator app, email codes or a YubiKey (OTP): add one of \
+                         them in the web vault to sign in here.",
+                        listed.join(", ")
+                    ),
                     &d,
                 ));
             }
@@ -488,6 +544,9 @@ fn login_and_sync(
     drop(hash);
 
     d.login_account_format = Some(vault::account_format(token.account_keys.as_ref()));
+    if d.login_account_format == Some(AccountFormat::V2) {
+        return Err(fail(V2_REFUSED.into(), &d));
+    }
     d.login_kdf = token.unlock_kdf;
     d.kdf_matches_login = token.unlock_kdf.map(|login_kdf| {
         // A missing salt means the normalized email.
@@ -506,6 +565,9 @@ fn login_and_sync(
     let profile = sync
         .get("profile")
         .ok_or_else(|| fail("sync: no profile".into(), &d))?;
+    if vault::account_format(profile.get("accountKeys")) == AccountFormat::V2 {
+        return Err(fail(V2_REFUSED.into(), &d));
+    }
     let (wrapped, source) = match (
         &token.master_key_wrapped_user_key,
         profile.get("key").and_then(|k| k.as_str()),

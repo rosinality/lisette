@@ -368,6 +368,8 @@ struct Store {
     /// Counts saves: a sync that started before one is not taken (it could
     /// hold the item as it was), and runs again.
     writes: u64,
+    /// What the re-prompt's master password field holds.
+    reprompt_password: Zeroizing<String>,
 }
 
 /// An access token and when to stop using it.
@@ -606,6 +608,7 @@ fn start_periodic_sync() {
 /// sign-out).
 fn stop_session(s: &mut Store) {
     s.vault = None;
+    s.reprompt_password = Zeroizing::default();
     s.editing = None;
     s.sync_gen += 1;
     s.access = None;
@@ -696,23 +699,188 @@ fn with_vault<R>(f: impl FnOnce(&Vault) -> R) -> Option<R> {
     STORE.with(|s| s.borrow().vault.as_ref().map(f))
 }
 
-/// The item's password, decrypted now, for revealing it.
+/// The item's password, decrypted now, for revealing it. `None` too while
+/// the item waits for its master password re-prompt.
 pub(crate) fn password(id: &str) -> Option<Zeroizing<String>> {
+    if needs_master(id) {
+        return None;
+    }
     with_vault(|v| v.password(id).ok().flatten()).flatten()
 }
 
-/// The item's notes, decrypted now.
+/// The item's notes, decrypted now (not before its re-prompt).
 pub(crate) fn notes(id: &str) -> Option<Zeroizing<String>> {
+    if needs_master(id) {
+        return None;
+    }
     with_vault(|v| v.notes(id).ok().flatten()).flatten()
 }
 
-/// The item's current TOTP code.
+/// The item's current TOTP code (not before its re-prompt).
 pub(crate) fn totp_code(id: &str) -> Option<Code> {
+    if needs_master(id) {
+        return None;
+    }
     with_vault(|v| v.totp(id).ok().flatten().map(|t| t.code_now())).flatten()
+}
+
+/// Bitwarden's "Master password re-prompt" on an item: its password, code
+/// and notes, and editing it, need the master password again (Touch ID
+/// does not do). Once given, it holds for that item until another item is
+/// selected, or lisette locks. Only ids here, no secrets.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Reprompt {
+    /// The item the master password was given for.
+    pub approved: Option<String>,
+    /// The item that asks now (its field shows), and what to do once given.
+    pub asking: Option<(String, Pending)>,
+    /// The password is being checked.
+    pub checking: bool,
+    /// Why it was not taken ("Wrong master password.").
+    pub error: Option<String>,
+}
+
+/// What to do once the re-prompt is answered.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Pending {
+    /// Show the item's secrets.
+    Show,
+    /// Copy a field.
+    Copy(Field),
+    /// Open the editor.
+    Edit,
+}
+
+pub(crate) fn reprompt() -> Signal<Reprompt> {
+    global::<Reprompt>()
+}
+
+/// Whether the item needs its master password re-prompt before its secrets
+/// are read. Untracked: for actions, not views.
+pub(crate) fn needs_master(id: &str) -> bool {
+    let flagged = with_vault(|v| v.entries().iter().any(|e| e.id == id && e.reprompt));
+    flagged == Some(true) && reprompt().with_untracked(|r| r.approved.as_deref() != Some(id))
+}
+
+/// Asks for the master password for the item, then does `then`.
+pub(crate) fn ask_master(id: &str, then: Pending) {
+    reprompt().update(|r| {
+        r.asking = Some((id.to_owned(), then));
+        r.error = None;
+    });
+}
+
+/// Asks for the selected item's master password, to show its secrets.
+pub(crate) fn ask_selected() {
+    let l = list_state().with_untracked(|l| l.clone());
+    if let Some(e) = list(&l.category, &l.query).get(l.selected) {
+        ask_master(&e.id, Pending::Show);
+    }
+}
+
+/// Stops asking (the field's Cancel and Escape).
+pub(crate) fn cancel_master() {
+    STORE.with(|s| s.borrow_mut().reprompt_password = Zeroizing::default());
+    reprompt().update(|r| {
+        r.asking = None;
+        r.error = None;
+    });
+}
+
+/// Another item is shown: what was given or asked for an earlier one goes.
+pub(crate) fn item_shown(id: Option<&str>) {
+    let stale = reprompt().with_untracked(|r| {
+        r.approved.as_deref().is_some_and(|a| Some(a) != id)
+            || r.asking
+                .as_ref()
+                .is_some_and(|(a, _)| Some(a.as_str()) != id)
+    });
+    if stale {
+        STORE.with(|s| s.borrow_mut().reprompt_password = Zeroizing::default());
+        reprompt().update(|r| {
+            if r.approved.as_deref() != id {
+                r.approved = None;
+            }
+            if r.asking
+                .as_ref()
+                .is_some_and(|(a, _)| Some(a.as_str()) != id)
+            {
+                r.asking = None;
+                r.error = None;
+            }
+        });
+    }
+}
+
+pub(crate) fn set_reprompt_password(text: &str) {
+    STORE.with(|s| s.borrow_mut().reprompt_password = Zeroizing::new(text.to_owned()));
+}
+
+/// Checks the re-prompt's master password locally, off the UI thread, then
+/// does what was asked.
+pub(crate) fn submit_master() {
+    let Some((id, then)) =
+        reprompt().with_untracked(|r| (!r.checking).then(|| r.asking.clone()).flatten())
+    else {
+        return;
+    };
+    let password = STORE.with(|s| std::mem::take(&mut s.borrow_mut().reprompt_password));
+    let Some(check) = STORE.with(|s| s.borrow().offline.as_ref().map(|o| o.password_check()))
+    else {
+        return;
+    };
+    let generation = STORE.with(|s| s.borrow().sync_gen);
+    reprompt().update(|r| {
+        r.checking = true;
+        r.error = None;
+    });
+    on_root(move || {
+        spawn(async move {
+            let result = blocking(move || check.verify(&password)).await;
+            let current = STORE.with(|s| s.borrow().sync_gen == generation)
+                && ui().with_untracked(|u| u.page) == Page::Vault
+                && reprompt().with_untracked(|r| r.asking.as_ref().is_some_and(|(a, _)| *a == id));
+            if !current {
+                reprompt().update(|r| r.checking = false);
+                return;
+            }
+            match result {
+                Ok(Ok(())) => {
+                    reprompt().update(|r| {
+                        r.approved = Some(id.clone());
+                        r.asking = None;
+                        r.checking = false;
+                        r.error = None;
+                    });
+                    match then {
+                        Pending::Show => {}
+                        Pending::Copy(field) => {
+                            copy(field, &id);
+                        }
+                        Pending::Edit => begin_edit(&id),
+                    }
+                }
+                Ok(Err(e)) => reprompt().update(|r| {
+                    r.checking = false;
+                    r.error = Some(match e {
+                        UnlockError::WrongPassword => "Wrong master password.".to_owned(),
+                        UnlockError::Other(e) => e,
+                    });
+                }),
+                Err(_) => reprompt().update(|r| {
+                    r.checking = false;
+                    r.error = Some("The check stopped unexpectedly.".into());
+                }),
+            }
+        });
+    });
 }
 
 /// The value of a field of the item, decrypted now.
 pub(crate) fn field_value(field: Field, id: &str) -> Option<Zeroizing<String>> {
+    if field != Field::Username && needs_master(id) {
+        return None;
+    }
     match field {
         Field::Username => with_vault(|v| {
             v.entries()
@@ -727,15 +895,30 @@ pub(crate) fn field_value(field: Field, id: &str) -> Option<Zeroizing<String>> {
     }
 }
 
+/// What a copy did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Copied {
+    Yes,
+    /// The item has nothing there.
+    Empty,
+    /// The item asks for the master password first: its field shows, and
+    /// the copy happens once it is given.
+    NeedsMaster,
+}
+
 /// Copies a field of the item, and clears the clipboard again after the
 /// configured time unless something else was copied since.
-pub(crate) fn copy(field: Field, id: &str) -> bool {
+pub(crate) fn copy(field: Field, id: &str) -> Copied {
+    if field != Field::Username && needs_master(id) {
+        ask_master(id, Pending::Copy(field));
+        return Copied::NeedsMaster;
+    }
     let Some(value) = field_value(field, id) else {
         notify(&format!("{} is empty.", field.label()));
-        return false;
+        return Copied::Empty;
     };
     copy_value(field.label(), value, field != Field::Username);
-    true
+    Copied::Yes
 }
 
 /// Copies a field now, for a caller that must know it is on the clipboard
@@ -1066,6 +1249,7 @@ pub(crate) fn lock() {
     clear_clipboard_now();
     forget_generated();
     editor().set(Editor::default());
+    reprompt().set(Reprompt::default());
     list_state().set(ListState::default());
     ui().update(|u| {
         u.sync_note = None;
@@ -1088,6 +1272,7 @@ pub(crate) fn sign_out() {
     clear_clipboard_now();
     forget_generated();
     editor().set(Editor::default());
+    reprompt().set(Reprompt::default());
     // And the saved session, off the UI thread: the Keychain may prompt.
     let cfg = app_config();
     let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));
@@ -1821,6 +2006,10 @@ pub(crate) fn editing() -> bool {
 
 /// Edits an item, if lisette can carry all of it; otherwise says why.
 pub(crate) fn begin_edit(id: &str) {
+    if needs_master(id) {
+        ask_master(id, Pending::Edit);
+        return;
+    }
     match with_vault(|v| v.begin_edit(id)) {
         Some(Ok((original, draft))) => {
             STORE.with(|s| s.borrow_mut().editing = Some(original));
@@ -1935,6 +2124,16 @@ fn send_write(
     let result = result.map_err(|e| match e {
         ApiError::Network(_) => (
             format!("{e}. It may or may not have been saved; lisette syncs to find out."),
+            true,
+        ),
+        // `lastKnownRevisionDate` was older than the server's: the item
+        // changed elsewhere since the edit began. Saving over it would undo
+        // that change, so the draft stays and a sync brings the new version.
+        ApiError::Refused(m) if m.to_lowercase().contains("out of date") => (
+            "Not saved: this item was changed elsewhere since you began editing. \
+             Your changes are still here; lisette syncs the new version. \
+             Cancel and edit again to start from it."
+                .to_owned(),
             true,
         ),
         ApiError::Refused(m) => (format!("The server refused the change: {m}"), false),

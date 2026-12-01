@@ -395,6 +395,13 @@ fn offline_unlock_after_login_needs_no_server() {
     );
     let again = offline.unlock(&Zeroizing::new(PASSWORD.into())).unwrap();
     assert_eq!(again.entries()[0].name, "234234");
+    // The re-prompt check: the same answer, without opening the vault.
+    let check = offline.password_check();
+    assert_eq!(
+        check.verify(&Zeroizing::new("wrong".into())),
+        Err(lisette_client::session::UnlockError::WrongPassword)
+    );
+    assert_eq!(check.verify(&Zeroizing::new(PASSWORD.into())), Ok(()));
     // Only the one login and sync reached the server.
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
@@ -560,4 +567,66 @@ fn unlock_with_the_user_key_alone() {
     wrong[0] ^= 1;
     assert!(offline.unlock_with_user_key(&wrong).is_err());
     assert!(offline.unlock_with_user_key(b"short").is_err());
+}
+
+/// A fake server's answer: status, body, and a header.
+type Answer = (u16, &'static str, Option<(&'static str, &'static str)>);
+
+/// Signs in to a fake server answering `answers`, and returns the error.
+fn sign_in_error(answers: Vec<Answer>) -> String {
+    let (ep, _) = fake_server(answers);
+    let api = Api::new(
+        ep,
+        LISETTE_MACOS,
+        "6f1c2b9e-0000-4000-8000-0000000000c2".into(),
+    );
+    match session::open(
+        &api,
+        EMAIL,
+        &Zeroizing::new(PASSWORD.into()),
+        Some(Kdf::Pbkdf2 {
+            iterations: 600_000,
+        }),
+        &mut Scripted::default(),
+    ) {
+        Ok(_) => panic!("signed in"),
+        Err(e) => e.0,
+    }
+}
+
+#[test]
+fn unsupported_two_step_and_v2_accounts_say_so() {
+    let f = fixtures();
+    // Only Duo and a passkey: named, with what would work instead.
+    let duo = r#"{"error":"invalid_grant","error_description":"Two factor required.",
+        "TwoFactorProviders":["2","7"],"TwoFactorProviders2":{"2":{},"7":{}}}"#;
+    let e = sign_in_error(vec![(400, duo, None)]);
+    assert!(
+        e.contains("Duo") && e.contains("WebAuthn") && e.contains("authenticator app"),
+        "{e}"
+    );
+
+    // v2 in the login answer, or only in the sync profile.
+    let v2_token = leak(json!({
+        "access_token": "tok", "Key": f["v1.protected_user_key"],
+        "AccountKeys": { "SignatureKeyPair": { "WrappedSigningKey": "x" } },
+    }));
+    let e = sign_in_error(vec![(200, v2_token, None)]);
+    assert!(e.contains("newer encryption (v2)"), "{e}");
+    let v1_token = token_with_unlock_kdf(&f, json!({ "KdfType": 0, "Iterations": 600000 }));
+    let v2_sync = leak(json!({
+        "profile": { "key": f["v1.protected_user_key"], "privateKey": f["v1.private_key"],
+                     "accountKeys": { "securityState": { "securityState": "x" } } },
+        "ciphers": [],
+    }));
+    let e = sign_in_error(vec![(200, v1_token, None), (200, v2_sync, None)]);
+    assert!(e.contains("newer encryption (v2)"), "{e}");
+
+    // Migrated while signed in: the resync says so, and the vault stays.
+    let session::Opened { vault, offline, .. } = open_sample(&f);
+    let migrated: serde_json::Value = serde_json::from_str(v2_sync).unwrap();
+    assert_eq!(
+        offline.resync(&vault, &migrated).err(),
+        Some(session::ResyncError::NewFormat)
+    );
 }

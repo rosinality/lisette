@@ -368,8 +368,11 @@ fn vault_page() -> impl IntoElement {
     // editor is closed: there Return, the arrows and Escape are the
     // fields' own.
     let editing = computed(move || state::editor().with(|e| e.open));
+    // Nor while an item's master password re-prompt asks: Return there
+    // submits it.
+    let asking = computed(move || state::reprompt().with(|r| r.asking.is_some()));
     let list_keys = when(
-        move || !editing.get(),
+        move || !editing.get() && !asking.get(),
         move || {
             list_key_bindings(rows, selected);
             view()
@@ -699,6 +702,70 @@ fn small_button(
         .child(text(label).text_color(move || theme().foreground))
 }
 
+/// In place of an item's password, code and notes while it asks for the
+/// master password: a button until something is asked of it, then the
+/// field (which takes the focus then, not as the list moves past).
+fn reprompt_box() -> impl IntoElement {
+    let asking = move || state::reprompt().with(|r| r.asking.is_some());
+    view()
+        .gap_2()
+        .test_id("reprompt")
+        .child(muted(
+            "This item asks for your master password before its password, code and notes show.",
+        ))
+        .child(when(
+            move || !asking(),
+            || {
+                view().flex_row().child(small_button(
+                    || "Enter master password".into(),
+                    "reprompt-start",
+                    state::ask_selected,
+                ))
+            },
+        ))
+        .child(when(asking, || {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    ..Default::default()
+                },
+                |_| state::cancel_master(),
+            );
+            view()
+                .gap_2()
+                .child(
+                    field("Master password")
+                        .test_id("reprompt-password")
+                        .masked(true)
+                        .auto_focus(true)
+                        .on_change(|s: &str| state::set_reprompt_password(s))
+                        .on_submit(|_: &str| state::submit_master()),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(primary_button("Continue", state::submit_master))
+                        .child(plain_button("Cancel", state::cancel_master)),
+                )
+                .child(when(
+                    move || state::reprompt().with(|r| r.checking),
+                    || muted("Checking…"),
+                ))
+                .child(when(
+                    move || state::reprompt().with(|r| r.error.is_some()),
+                    || {
+                        text(move || {
+                            state::reprompt().with(|r| r.error.clone().unwrap_or_default())
+                        })
+                        .test_id("reprompt-error")
+                        .text_color(move || theme().destructive)
+                    },
+                ))
+        }))
+}
+
 fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElement {
     let has = move |f: fn(&lisette_client::items::Entry) -> bool| {
         move || selected.with(|e| e.as_ref().is_some_and(f))
@@ -717,10 +784,22 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
     let revealed = signal(None::<String>);
     let notes = signal(None::<String>);
     effect(move || {
-        selected.with(|_| ());
+        let shown = selected.with(|e| e.as_ref().map(|e| e.id.clone()));
+        state::item_shown(shown.as_deref());
         revealed.set(None);
         notes.set(None);
     });
+    // The item asks for the master password before its secrets show.
+    let locked = computed(move || {
+        let approved = state::reprompt().with(|r| r.approved.clone());
+        selected.with(|e| {
+            e.as_ref()
+                .is_some_and(|e| e.reprompt && approved.as_deref() != Some(e.id.as_str()))
+        })
+    });
+    let secret = move |f: fn(&lisette_client::items::Entry) -> bool| {
+        move || !locked.get() && selected.with(|e| e.as_ref().is_some_and(f))
+    };
     let toggle_reveal = move || match revealed.get_untracked() {
         Some(_) => revealed.set(None),
         None => revealed.set(
@@ -746,6 +825,7 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
     };
     effect(move || {
         selected.with(|_| ());
+        locked.get();
         refresh();
     });
     set_interval(std::time::Duration::from_secs(1), refresh);
@@ -817,7 +897,8 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                 ),
             )
         }))
-        .child(when(has(|e| e.has_password), move || {
+        .child(when(move || locked.get(), reprompt_box))
+        .child(when(secret(|e| e.has_password), move || {
             detail_row(
                 "Password",
                 text(move || revealed.with(|r| r.clone().unwrap_or_else(|| "••••••••••".into())))
@@ -847,7 +928,7 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                     )),
             )
         }))
-        .child(when(has(|e| e.has_totp), move || {
+        .child(when(secret(|e| e.has_totp), move || {
             detail_row(
                 "Verification code (TOTP)",
                 text(move || {
@@ -875,7 +956,7 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                 view(),
             )
         }))
-        .child(when(has(|e| e.has_notes), move || {
+        .child(when(secret(|e| e.has_notes), move || {
             view()
                 .gap_1()
                 .child(

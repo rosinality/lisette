@@ -275,6 +275,20 @@ async fn run(row: &str, action: &str) -> Result<Then, String> {
             {
                 return refuse();
             }
+            // An item with the master password re-prompt: lisette asks in
+            // its own window, and copies once it is given.
+            let secret = match action {
+                "password" => Some(Field::Password),
+                "totp" => Some(Field::Totp),
+                _ => None,
+            };
+            if let Some(field) = secret
+                && state::needs_master(row)
+            {
+                state::ask_master(row, state::Pending::Copy(field));
+                state::show_item(Some(row));
+                return Ok(Then::Hide);
+            }
             match action {
                 "password" => state::copy_now(Field::Password, row)
                     .await

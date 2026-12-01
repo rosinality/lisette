@@ -16,7 +16,7 @@ use nsh_core::{
 
 use crate::{
     provider::{self, Row, Status},
-    state::{self, Field, quick, ui},
+    state::{self, Copied, Field, quick, ui},
 };
 
 /// The window, open while [`state::Quick::open`] says.
@@ -172,8 +172,14 @@ fn row_view(i: usize, row: Row) -> impl IntoElement {
 /// open and says so (closing would leave the clipboard as it was, and ⌘V
 /// would paste something else).
 fn act(id: &str, field: Field) {
-    if provider::act(id, field) {
+    let copied = provider::act(id, field);
+    if copied == Copied::Yes {
         state::close_quick(true);
+    } else if copied == Copied::NeedsMaster {
+        // The item asks for the master password: in lisette's window,
+        // which copies once it is given.
+        state::close_quick(false);
+        state::show_item(Some(id));
     } else {
         let what = match field {
             Field::Password => "password",

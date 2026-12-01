@@ -575,6 +575,7 @@ fn opened(vault: Vault, offline: Option<Offline>) {
         }
     });
     list_state().set(ListState::default());
+    forget_master();
     ui().update(|u| {
         u.page = Page::Vault;
         u.error = None;
@@ -785,6 +786,12 @@ pub(crate) fn cancel_master() {
         r.asking = None;
         r.error = None;
     });
+}
+
+/// Forgets any re-prompt given or asked (the window closed, a new unlock).
+pub(crate) fn forget_master() {
+    STORE.with(|s| s.borrow_mut().reprompt_password = Zeroizing::default());
+    reprompt().set(Reprompt::default());
 }
 
 /// Another item is shown: what was given or asked for an earlier one goes.

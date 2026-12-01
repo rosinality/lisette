@@ -143,6 +143,8 @@ fn main_window(page: Memo<Page>) -> impl IntoElement {
         .on_open_change(|c| {
             if !c.open {
                 state::main_shown().set(state::MainShown(false));
+                // A re-prompt holds only while its item is on screen.
+                state::forget_master();
             }
         })
         .title("lisette")

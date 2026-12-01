@@ -240,5 +240,20 @@ fn reprompt_guards_every_path() {
     );
     assert_eq!(clipboard.memory_text().as_deref(), Some("pw2"));
 
+    // An approval ends when the window closes: a copy from outside asks again.
+    app.press("id:reprompt-start").unwrap();
+    give(&mut app, MASTER);
+    wait(&mut app, "id:copy-password");
+    assert_eq!(
+        ask(&mut app, |h| h.run("mail", "password")),
+        Ok(Then::Close)
+    );
+    assert_eq!(clipboard.memory_text().as_deref(), Some("hunter2"));
+    app.press_window_close("main").unwrap();
+    app.wait_until("window closed", Duration::from_secs(5), |_| true)
+        .unwrap();
+    assert_eq!(ask(&mut app, |h| h.run("mail", "password")), Ok(Then::Hide));
+    wait(&mut app, "id:reprompt-password");
+
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -19,6 +19,8 @@ tokio = { version = "1", features = ["sync"] }
 base64 = "0.22"
 serde_json = "1"
 zeroize = "1"
+# Local dates for "Password updated …".
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # Charlotte's provider protocol (a sibling checkout of the charlotte repo).
 charlotte-provider = { path = "../../../charlotte/provider" }
 

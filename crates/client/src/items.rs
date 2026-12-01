@@ -103,11 +103,24 @@ pub struct Entry {
     pub folder_id: Option<String>,
     /// The collections it is in (organization items).
     pub collection_ids: Vec<String>,
+    /// How many old passwords its history holds.
+    pub history_count: usize,
+    /// When the password last changed (the server's ISO 8601 date), if it
+    /// ever did.
+    pub password_revised: Option<String>,
     /// Bitwarden's "Master password re-prompt": its secrets (password,
     /// code, notes) and editing need the master password again.
     pub reprompt: bool,
     lower: String,
     name_lower: String,
+}
+
+/// One entry of an item's password history.
+pub struct OldPassword {
+    /// The old password, wiped when dropped.
+    pub password: Zeroizing<String>,
+    /// When it was replaced (ISO 8601), if the server says.
+    pub replaced: Option<String>,
 }
 
 /// A folder or a collection, with its decrypted name.
@@ -332,6 +345,14 @@ impl Vault {
                         .flatten()
                         .filter_map(|c| c.as_str().map(str::to_owned))
                         .collect(),
+                    history_count: item
+                        .get("passwordHistory")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len),
+                    password_revised: item
+                        .get("login")
+                        .and_then(|l| str_field(l, "passwordRevisionDate"))
+                        .map(str::to_owned),
                     reprompt: item.get("reprompt").and_then(Value::as_u64) == Some(1),
                     lower,
                     name_lower,
@@ -440,6 +461,27 @@ impl Vault {
             let uri = enc.decrypt_to_string(key.as_ref()).ok()?;
             launchable(uri.trim())
         })
+    }
+
+    /// The item's old passwords, newest first, each with when it was
+    /// replaced (ISO 8601), decrypted now. One that does not decrypt is
+    /// left out.
+    pub fn password_history(&self, id: &str) -> Result<Vec<OldPassword>, Error> {
+        let item = self.item(id).ok_or(Error::InvalidKey)?;
+        let Some(list) = item.get("passwordHistory").and_then(Value::as_array) else {
+            return Ok(Vec::new());
+        };
+        let key = vault::item_key(item, &self.keys)?;
+        Ok(list
+            .iter()
+            .filter_map(|h| {
+                let enc: EncString = str_field(h, "password")?.parse().ok()?;
+                Some(OldPassword {
+                    password: enc.decrypt_to_string(key.as_ref()).ok()?,
+                    replaced: str_field(h, "lastUsedDate").map(str::to_owned),
+                })
+            })
+            .collect())
     }
 
     /// The item's TOTP generator, decrypted now.

@@ -717,6 +717,51 @@ pub(crate) fn notes(id: &str) -> Option<Zeroizing<String>> {
     with_vault(|v| v.notes(id).ok().flatten()).flatten()
 }
 
+/// The item's old passwords, newest first, with when each was replaced
+/// (local time). Empty before its re-prompt.
+pub(crate) fn password_history(id: &str) -> Vec<(String, Option<String>)> {
+    if needs_master(id) {
+        return Vec::new();
+    }
+    with_vault(|v| v.password_history(id).unwrap_or_default())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| {
+            (
+                h.password.to_string(),
+                h.replaced.as_deref().map(local_time),
+            )
+        })
+        .collect()
+}
+
+/// Copies the `n`th old password (cleared again as any secret is).
+pub(crate) fn copy_old_password(id: &str, n: usize) {
+    if needs_master(id) {
+        ask_master(id, Pending::Show);
+        return;
+    }
+    let old = with_vault(|v| v.password_history(id).ok())
+        .flatten()
+        .and_then(|mut h| (n < h.len()).then(|| h.swap_remove(n).password));
+    match old {
+        Some(p) => copy_value("Old password", p, true),
+        None => notify("That old password is gone."),
+    }
+}
+
+/// A server date (ISO 8601, UTC) in local time: "30 Nov 2026, 11:00". One
+/// that does not parse is shown as it came.
+pub(crate) fn local_time(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%-d %b %Y, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| iso.to_owned())
+}
+
 /// The item's current TOTP code (not before its re-prompt).
 pub(crate) fn totp_code(id: &str) -> Option<Code> {
     if needs_master(id) {

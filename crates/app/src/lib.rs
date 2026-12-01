@@ -197,6 +197,11 @@ fn plain_button(label: &'static str, on_press: impl Fn() + 'static) -> impl Into
         .child(text(label).text_color(move || theme().foreground))
 }
 
+/// A muted line whose text follows the signals it reads.
+fn muted_line(content: impl Fn() -> String + 'static) -> nsh_core::element::Text {
+    text(content).text_color(move || theme().muted_foreground)
+}
+
 fn muted(content: impl Into<String>) -> impl IntoElement {
     text(content.into()).text_color(move || theme().muted_foreground)
 }
@@ -785,11 +790,13 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
     // selected, and only after an explicit press.
     let revealed = signal(None::<String>);
     let notes = signal(None::<String>);
+    let history = signal(None::<Vec<(String, Option<String>)>>);
     effect(move || {
         let shown = selected.with(|e| e.as_ref().map(|e| e.id.clone()));
         state::item_shown(shown.as_deref());
         revealed.set(None);
         notes.set(None);
+        history.set(None);
     });
     // The item asks for the master password before its secrets show.
     let locked = computed(move || {
@@ -808,6 +815,10 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
             id().and_then(|i| state::password(&i))
                 .map(|p| p.to_string()),
         ),
+    };
+    let toggle_history = move || match history.with_untracked(Option::is_some) {
+        true => history.set(None),
+        false => history.set(id().map(|i| state::password_history(&i))),
     };
     let toggle_notes = move || match notes.get_untracked() {
         Some(_) => notes.set(None),
@@ -929,6 +940,85 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                         }),
                     )),
             )
+        }))
+        .child(when(
+            secret(|e| e.has_password && e.password_revised.is_some()),
+            move || {
+                muted_line(move || {
+                    selected.with(|e| {
+                        e.as_ref()
+                            .and_then(|e| e.password_revised.as_deref())
+                            .map(|d| format!("Password updated {}", state::local_time(d)))
+                            .unwrap_or_default()
+                    })
+                })
+                .test_id("password-updated")
+            },
+        ))
+        .child(when(secret(|e| e.history_count > 0), move || {
+            view()
+                .gap_1()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(view().flex_1().child(muted_line(move || {
+                            selected.with(|e| {
+                                format!(
+                                    "Password history ({})",
+                                    e.as_ref().map_or(0, |e| e.history_count)
+                                )
+                            })
+                        })))
+                        .child(small_button(
+                            move || {
+                                if history.with(Option::is_some) {
+                                    "Hide".into()
+                                } else {
+                                    "Show".into()
+                                }
+                            },
+                            "show-history",
+                            toggle_history,
+                        )),
+                )
+                .child(dynamic(move || {
+                    let mut col = view().gap_1();
+                    for (n, (password, replaced)) in history.get().unwrap_or_default().into_iter().enumerate() {
+                        col = col.child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            text(password)
+                                                .test_id(static_id(format!("old-password-{n}")))
+                                                .font_family("monospace")
+                                                .text_color(move || theme().foreground),
+                                        )
+                                        .child(muted(match replaced {
+                                            Some(d) => format!("Replaced {d}"),
+                                            None => "Replaced at an unknown time".into(),
+                                        })),
+                                )
+                                .child(small_button(
+                                    || "Copy".into(),
+                                    static_id(format!("copy-old-{n}")),
+                                    move || {
+                                        if let Some(i) = id() {
+                                            state::copy_old_password(&i, n);
+                                        }
+                                    },
+                                )),
+                        );
+                    }
+                    col.into_element()
+                }))
         }))
         .child(when(secret(|e| e.has_totp), move || {
             detail_row(

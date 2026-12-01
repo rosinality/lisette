@@ -32,6 +32,8 @@ pub(crate) struct Row {
     pub has_password: bool,
     pub has_username: bool,
     pub has_totp: bool,
+    /// The first website's host.
+    pub host: Option<String>,
 }
 
 impl Row {
@@ -40,6 +42,7 @@ impl Row {
             detail: e.username.clone().or(e.host.clone()).unwrap_or_default(),
             has_username: e.username.as_deref().is_some_and(|u| !u.is_empty()),
             kind: e.kind,
+            host: e.host.clone(),
             id: e.id,
             name: e.name,
             has_password: e.has_password,

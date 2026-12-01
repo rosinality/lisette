@@ -8,14 +8,14 @@ use nsh_base::{button, input};
 use crate::look::color;
 use nsh_core::{desktop::WindowKind, element::desktop::window, prelude::*};
 
-use crate::state::{self, settings};
+use crate::state::{self, app_config, settings};
 
 pub(crate) fn settings_window() -> impl IntoElement {
     window()
         .id("settings")
         .kind(WindowKind::Dialog)
         .title("lisette Settings")
-        .default_size(size(px(520.0), px(460.0)))
+        .default_size(size(px(520.0), px(640.0)))
         .open(move || settings().with(|s| s.open))
         .on_open_change(|c| {
             if !c.open {
@@ -70,6 +70,7 @@ pub(crate) fn settings_window() -> impl IntoElement {
                         .text_color(color::MUTED),
                 )
                 .child(auto_lock_section())
+                .child(icons_section())
                 .child(charlotte_section())
         })
 }
@@ -213,6 +214,46 @@ fn auto_lock_section() -> impl IntoElement {
         )
         .child(
             text("It also locks when the Mac sleeps, and on Lock (⌘L).").text_color(color::MUTED),
+        )
+}
+
+/// Website icons: on unless turned off.
+fn icons_section() -> impl IntoElement {
+    let on = move || {
+        settings().with(|s| s.version);
+        app_config().config.website_icons()
+    };
+    view()
+        .gap_2()
+        .pt_3()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(text("Show website icons").flex_1().text_color(color::TEXT))
+                .child(
+                    button()
+                        .on_press(move || crate::icons::set_enabled(!on()))
+                        .test_id("icons-toggle")
+                        .px_3()
+                        .py_1()
+                        .rounded(px(7.0))
+                        .border_1()
+                        .border_color(color::BORDER)
+                        .bg(move || if on() { color::SELECTED } else { color::CARD })
+                        .child(
+                            text(move || if on() { "On" } else { "Off" }).text_color(color::TEXT),
+                        ),
+                ),
+        )
+        .child(
+            text(
+                "Icons come from Bitwarden's icon service, which then learns the names of \
+                 the sites in your vault (never their addresses, usernames or passwords). \
+                 lisette asks once per site and keeps them encrypted with your vault.",
+            )
+            .text_color(color::MUTED),
         )
 }
 

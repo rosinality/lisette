@@ -263,6 +263,7 @@ fn unreachable_server_says_so_plainly() {
     let base = format!("http://127.0.0.1:{port}");
     let ep = Endpoints {
         identity: base.clone(),
+        icons: base.clone(),
         api: base,
     };
     let e = api(ep).prelogin("user@example.com").unwrap_err();

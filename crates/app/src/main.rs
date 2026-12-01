@@ -18,6 +18,7 @@ fn main() -> impl std::process::Termination {
     app.return_focus = true;
     app.mac_idle = true;
     app.charlotte = true;
+    app.website_icons = true;
     configure(app);
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<App>()),

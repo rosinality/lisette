@@ -353,9 +353,48 @@ pub(crate) fn field_row(
         .child(view().flex_row().items_center().gap_1().child(actions))
 }
 
-/// The tile an item shows in the list and the details: a kind's icon, or
-/// for a login its name's first letter, on a color its name picks.
-pub(crate) fn tile(kind: lisette_client::items::Kind, name: &str, size: f32) -> impl IntoElement {
+/// The tile an item shows in the list, the details and quick access: its
+/// website's icon when there is one, else a kind's icon, or for a login its
+/// name's first letter, on a color its name picks. It follows icons
+/// arriving.
+pub(crate) fn tile(
+    kind: lisette_client::items::Kind,
+    name: &str,
+    host: Option<&str>,
+    size: f32,
+) -> impl IntoElement {
+    let name = name.to_owned();
+    let host = host.map(str::to_owned);
+    dynamic(move || {
+        let icon_uri = host.as_deref().and_then(crate::icons::uri);
+        match (icon_uri, host.as_deref()) {
+            (Some(uri), Some(h)) => site_tile(uri, h, size).into_element(),
+            _ => plain_tile(kind, &name, size).into_element(),
+        }
+    })
+}
+
+/// A website's icon on a white tile (in dark mode too, as icons expect).
+fn site_tile(uri: String, host: &str, size: f32) -> impl IntoElement {
+    view()
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(size * 0.24))
+        .bg(AdaptiveColor::rgb(0xFFFFFF, 0xFFFFFF))
+        .border_1()
+        .border_color(color::BORDER)
+        .child(
+            image(uri)
+                .test_id(crate::static_id(format!("icon-{host}")))
+                .w(px(size * 0.66))
+                .h(px(size * 0.66)),
+        )
+}
+
+fn plain_tile(kind: lisette_client::items::Kind, name: &str, size: f32) -> impl IntoElement {
     use lisette_client::items::Kind;
     const HUES: [u32; 8] = [
         0x5B6CCF, 0x2E8B6E, 0xC0603A, 0x8A55C2, 0x3B87B8, 0xB0446E, 0x6E7F2E, 0x9C6B2F,

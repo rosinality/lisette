@@ -75,6 +75,9 @@ pub struct AppConfig {
     /// and install Charlotte's manifest (the app; tests use the handler
     /// without either).
     pub charlotte: bool,
+    /// Whether website icons may be fetched from the server's icon service
+    /// (the app; tests turn it on only where they serve icons).
+    pub website_icons: bool,
     /// Dev only (the `shots` example): what the app does by itself once
     /// it starts, to show a page for a screenshot.
     #[cfg(feature = "shots")]
@@ -185,6 +188,7 @@ impl AppConfig {
             biometrics: Biometrics::none(),
             return_focus: false,
             charlotte: false,
+            website_icons: false,
             #[cfg(feature = "shots")]
             demo: None,
         }
@@ -677,6 +681,7 @@ fn opened(vault: Vault, offline: Option<Offline>) {
     });
     start_auto_lock();
     start_periodic_sync();
+    crate::icons::refresh();
 }
 
 /// Checks the server for changes every [`AppConfig::sync_interval`] while
@@ -788,7 +793,7 @@ impl Field {
     }
 }
 
-fn with_vault<R>(f: impl FnOnce(&Vault) -> R) -> Option<R> {
+pub(crate) fn with_vault<R>(f: impl FnOnce(&Vault) -> R) -> Option<R> {
     STORE.with(|s| s.borrow().vault.as_ref().map(f))
 }
 
@@ -1390,6 +1395,7 @@ pub(crate) fn lock() {
         return;
     }
     STORE.with(|s| stop_session(&mut s.borrow_mut()));
+    crate::icons::forget();
     clear_clipboard_now();
     forget_generated();
     editor().set(Editor::default());
@@ -1413,6 +1419,7 @@ pub(crate) fn sign_out() {
         // Signing out forgets the cached vault too.
         let _ = app_config().config.remove_cache();
     });
+    crate::icons::delete();
     clear_clipboard_now();
     forget_generated();
     editor().set(Editor::default());
@@ -1695,6 +1702,7 @@ fn apply_sync(sync: &serde_json::Value) -> Option<String> {
         (o.to_cache(cfg.server, &email), o.synced_at())
     });
     let _ = cfg.config.save_cache(&cache);
+    crate::icons::refresh();
     let category = if category_exists(&before.category) {
         before.category.clone()
     } else {
@@ -2378,6 +2386,9 @@ fn saved(original: Option<&Original>, reply: &serde_json::Value) {
             Err(_) => false,
         }
     });
+    if taken {
+        crate::icons::refresh();
+    }
     editor().set(Editor::default());
     if !taken {
         // Saved on the server; a full sync brings it.

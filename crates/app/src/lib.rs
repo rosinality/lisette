@@ -10,6 +10,7 @@ pub mod clipboard;
 mod editor;
 mod focus;
 mod generator;
+mod icons;
 mod idle;
 mod look;
 mod provider;
@@ -896,7 +897,9 @@ fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl Into
                 })
                 .child(dynamic(move || {
                     entry.with(|e| match e {
-                        Some(e) => look::tile(e.kind, &e.name, 32.0).into_element(),
+                        Some(e) => {
+                            look::tile(e.kind, &e.name, e.host.as_deref(), 32.0).into_element()
+                        }
                         None => view().into_element(),
                     })
                 }))
@@ -1143,7 +1146,9 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                     .gap_3()
                     .child(dynamic(move || {
                         selected.with(|e| match e {
-                            Some(e) => look::tile(e.kind, &e.name, 48.0).into_element(),
+                            Some(e) => {
+                                look::tile(e.kind, &e.name, e.host.as_deref(), 48.0).into_element()
+                            }
                             None => view().into_element(),
                         })
                     }))

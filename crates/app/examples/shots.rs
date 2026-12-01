@@ -138,11 +138,15 @@ fn main() -> impl std::process::Termination {
         "ciphers": ciphers,
     })
     .to_string();
-    let endpoints = routed_server(Arc::new(Mutex::new(Server::new(&f, sync))));
+    let mut endpoints = routed_server(Arc::new(Mutex::new(Server::new(&f, sync))));
+    // A local stand-in for the icon service: lisette's own icon for a few
+    // sites, none for the rest. Nothing is asked of the real one.
+    endpoints.icons = icon_server();
     let dir = std::env::temp_dir().join(format!("lisette-shots-{}", std::process::id()));
     let mut cfg = AppConfig::new(endpoints, "shots", Config::new(&dir));
     cfg.clipboard = Clipboard::memory();
     cfg.tokens = TokenStore::memory();
+    cfg.website_icons = true;
     if env("SHOT_TOUCH_ID").is_some() {
         cfg.biometrics = lisette_app::biometrics::Biometrics::fake();
     }
@@ -175,6 +179,25 @@ fn main() -> impl std::process::Termination {
             ..Default::default()
         },
     )
+}
+
+fn icon_server() -> String {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    std::thread::spawn(move || {
+        let png: &[u8] = include_bytes!("../../../assets/icon/AppIcon_160.png");
+        for req in server.incoming_requests() {
+            let known = ["github.com", "gitlab.com", "figma.com", "netflix.com"]
+                .iter()
+                .any(|h| req.url() == format!("/{h}/icon.png"));
+            let _ = if known {
+                req.respond(tiny_http::Response::from_data(png.to_vec()))
+            } else {
+                req.respond(tiny_http::Response::empty(404))
+            };
+        }
+    });
+    base
 }
 
 fn env(name: &str) -> Option<String> {

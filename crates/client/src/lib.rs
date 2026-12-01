@@ -6,6 +6,7 @@
 pub mod api;
 pub mod config;
 pub mod edit;
+pub mod icons;
 pub mod items;
 mod json;
 pub mod session;
@@ -23,6 +24,8 @@ pub struct Endpoints {
     pub identity: String,
     /// API service, e.g. `https://api.bitwarden.com`.
     pub api: String,
+    /// Website icon service, e.g. `https://icons.bitwarden.net`.
+    pub icons: String,
 }
 
 impl Endpoints {
@@ -31,6 +34,7 @@ impl Endpoints {
         Self {
             identity: "https://identity.bitwarden.com".into(),
             api: "https://api.bitwarden.com".into(),
+            icons: "https://icons.bitwarden.net".into(),
         }
     }
 
@@ -39,6 +43,7 @@ impl Endpoints {
         Self {
             identity: "https://identity.bitwarden.eu".into(),
             api: "https://api.bitwarden.eu".into(),
+            icons: "https://icons.bitwarden.eu".into(),
         }
     }
 
@@ -48,6 +53,7 @@ impl Endpoints {
         Self {
             identity: format!("{base}/identity"),
             api: format!("{base}/api"),
+            icons: format!("{base}/icons"),
         }
     }
 }

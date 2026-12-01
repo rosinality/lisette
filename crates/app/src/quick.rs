@@ -189,7 +189,7 @@ fn row_view(i: usize, row: Row) -> impl IntoElement {
             }
         })
         .hover(|s| s.bg(color::HOVER))
-        .child(look::tile(row.kind, &row.name, 28.0))
+        .child(look::tile(row.kind, &row.name, row.host.as_deref(), 28.0))
         .child(
             view()
                 .flex_1()

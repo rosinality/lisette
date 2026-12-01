@@ -125,6 +125,41 @@ impl Config {
         }
     }
 
+    /// The sealed website icon cache, if there is one.
+    pub fn icon_cache(&self) -> Option<String> {
+        std::fs::read_to_string(self.dir.join("icons.json")).ok()
+    }
+
+    /// Saves the sealed website icon cache.
+    pub fn save_icon_cache(&self, text: &str) -> Result<(), String> {
+        self.write("icons.json", text)
+    }
+
+    /// Deletes the website icon cache.
+    pub fn remove_icon_cache(&self) -> Result<(), String> {
+        match std::fs::remove_file(self.dir.join("icons.json")) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Whether website icons show (on unless turned off).
+    pub fn website_icons(&self) -> bool {
+        std::fs::read_to_string(self.dir.join("website-icons")).map_or(true, |t| t.trim() != "off")
+    }
+
+    /// Turns website icons on or off.
+    pub fn save_website_icons(&self, on: bool) -> Result<(), String> {
+        if !on {
+            return self.write("website-icons", "off\n");
+        }
+        match std::fs::remove_file(self.dir.join("website-icons")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
     /// This installation's device id, created on first use.
     pub fn device_id(&self) -> Result<String, String> {
         if let Ok(id) = std::fs::read_to_string(self.dir.join("device-id")) {

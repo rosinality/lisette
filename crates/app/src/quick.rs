@@ -5,7 +5,9 @@
 //! unlock first (Touch ID right away when it may), then shows the search.
 //! It never shows a password.
 
-use nsh_base::{button, input, theme};
+use nsh_base::{button, input};
+
+use crate::look::color;
 use nsh_core::{
     desktop::{WindowCloseCause, WindowKind},
     element::KeyOptions,
@@ -40,7 +42,7 @@ pub(crate) fn quick_window() -> impl IntoElement {
                 .flex_1()
                 .p_3()
                 .gap_2()
-                .bg(move || theme().background)
+                .bg(color::BACKGROUND)
                 .on_key_down(|_: &KeyEvent| state::activity())
                 .on_press_down(|_: &PressEvent| state::activity())
                 .child(dynamic(move || match status.get() {
@@ -60,7 +62,7 @@ pub(crate) fn quick_window() -> impl IntoElement {
 }
 
 fn muted_text(f: impl Fn() -> String + 'static) -> impl IntoElement {
-    text(f).text_color(move || theme().muted_foreground)
+    text(f).text_color(color::MUTED)
 }
 
 fn search_view() -> impl IntoElement {
@@ -112,9 +114,9 @@ fn search_view() -> impl IntoElement {
                 .px_3()
                 .py_2()
                 .border_1()
-                .border_color(move || theme().input)
-                .rounded(move || theme().radius)
-                .text_color(move || theme().foreground)
+                .border_color(color::BORDER)
+                .rounded(px(7.0))
+                .text_color(color::TEXT)
                 .value(move || quick().with(|q| q.query.clone()))
                 .on_change(|s: &str| {
                     quick().update(|q| {
@@ -138,7 +140,7 @@ fn search_view() -> impl IntoElement {
         .child(
             text(move || quick().with(|q| q.note.clone().unwrap_or_default()))
                 .test_id("quick-note")
-                .text_color(move || theme().destructive),
+                .text_color(color::DANGER),
         )
         .child(muted_text(|| {
             "Enter copies the password · ⌘U the username · ⌘T the code · Esc closes".into()
@@ -152,18 +154,18 @@ fn row_view(i: usize, row: Row) -> impl IntoElement {
         .on_press(move || act(&id, Field::Password))
         .px_3()
         .py_2()
-        .rounded(move || theme().radius)
+        .rounded(px(7.0))
         .bg(move || {
             if is_selected() {
-                theme().muted
+                color::SELECTED
             } else {
-                theme().background
+                color::CARD
             }
         })
         .child(
             view()
                 .gap_1()
-                .child(text(row.name.clone()).text_color(move || theme().foreground))
+                .child(text(row.name.clone()).text_color(color::TEXT))
                 .child(muted_text(move || row.detail.clone())),
         )
 }
@@ -198,7 +200,7 @@ fn unlock_view() -> impl IntoElement {
     }
     view()
         .gap_2()
-        .child(text("lisette is locked").text_color(move || theme().foreground))
+        .child(text("lisette is locked").text_color(color::TEXT))
         .child(
             input()
                 .placeholder("Master password".to_owned())
@@ -208,9 +210,9 @@ fn unlock_view() -> impl IntoElement {
                 .px_3()
                 .py_2()
                 .border_1()
-                .border_color(move || theme().input)
-                .rounded(move || theme().radius)
-                .text_color(move || theme().foreground)
+                .border_color(color::BORDER)
+                .rounded(px(7.0))
+                .text_color(color::TEXT)
                 .on_change(|s: &str| state::set_password(s))
                 .on_submit(|_: &str| state::quick_unlock()),
         )
@@ -220,14 +222,14 @@ fn unlock_view() -> impl IntoElement {
                 .test_id("quick-touch-id")
                 .px_3()
                 .py_2()
-                .rounded(move || theme().radius)
+                .rounded(px(7.0))
                 .border_1()
-                .border_color(move || theme().input)
-                .child(text("Unlock with Touch ID").text_color(move || theme().foreground))
+                .border_color(color::BORDER)
+                .child(text("Unlock with Touch ID").text_color(color::TEXT))
         }))
         .child(
             text(move || ui().with(|u| u.error.clone().unwrap_or_default()))
                 .test_id("quick-error")
-                .text_color(move || theme().destructive),
+                .text_color(color::DANGER),
         )
 }

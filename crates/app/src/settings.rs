@@ -3,7 +3,9 @@
 //! locks by itself.
 
 use lisette_client::config::AutoLock;
-use nsh_base::{button, input, theme};
+use nsh_base::{button, input};
+
+use crate::look::color;
 use nsh_core::{desktop::WindowKind, element::desktop::window, prelude::*};
 
 use crate::state::{self, settings};
@@ -28,8 +30,8 @@ pub(crate) fn settings_window() -> impl IntoElement {
                 .flex_1()
                 .p_4()
                 .gap_3()
-                .bg(move || theme().background)
-                .child(text("Quick access shortcut").text_color(move || theme().foreground))
+                .bg(color::BACKGROUND)
+                .child(text("Quick access shortcut").text_color(color::TEXT))
                 .child(
                     view()
                         .flex_row()
@@ -50,7 +52,7 @@ pub(crate) fn settings_window() -> impl IntoElement {
                             })
                             .test_id("shortcut")
                             .flex_1()
-                            .text_color(move || theme().foreground),
+                            .text_color(color::TEXT),
                         )
                         .child(recorder())
                         .child(when(
@@ -61,11 +63,11 @@ pub(crate) fn settings_window() -> impl IntoElement {
                 .child(
                     text(move || settings().with(|s| s.note.clone().unwrap_or_default()))
                         .test_id("shortcut-note")
-                        .text_color(move || theme().muted_foreground),
+                        .text_color(color::MUTED),
                 )
                 .child(
                     text("It opens quick access from any app. Use Command, Control or Option.")
-                        .text_color(move || theme().muted_foreground),
+                        .text_color(color::MUTED),
                 )
                 .child(auto_lock_section())
                 .child(charlotte_section())
@@ -116,9 +118,9 @@ fn recorder() -> impl IntoElement {
                             .px_2()
                             .py_1()
                             .border_1()
-                            .border_color(move || theme().input)
-                            .rounded(move || theme().radius)
-                            .text_color(move || theme().foreground),
+                            .border_color(color::BORDER)
+                            .rounded(px(7.0))
+                            .text_color(color::TEXT),
                     )
             },
         ))
@@ -133,9 +135,9 @@ fn recorder() -> impl IntoElement {
                 .test_id("record-shortcut")
                 .px_3()
                 .py_1()
-                .rounded(move || theme().radius)
+                .rounded(px(7.0))
                 .border_1()
-                .border_color(move || theme().input)
+                .border_color(color::BORDER)
                 .child(
                     text(move || {
                         if settings().with(|s| s.recording) {
@@ -144,7 +146,7 @@ fn recorder() -> impl IntoElement {
                             "Record".to_owned()
                         }
                     })
-                    .text_color(move || theme().foreground),
+                    .text_color(color::TEXT),
                 ),
         )
 }
@@ -155,10 +157,10 @@ fn small(label: &'static str, test: &'static str, f: impl Fn() + 'static) -> imp
         .test_id(test)
         .px_3()
         .py_1()
-        .rounded(move || theme().radius)
+        .rounded(px(7.0))
         .border_1()
-        .border_color(move || theme().input)
-        .child(text(label).text_color(move || theme().foreground))
+        .border_color(color::BORDER)
+        .child(text(label).text_color(color::TEXT))
 }
 
 /// Auto-lock: one button per choice, the one in force marked.
@@ -179,23 +181,23 @@ fn auto_lock_section() -> impl IntoElement {
                 .test_id(test)
                 .px_3()
                 .py_1()
-                .rounded(move || theme().radius)
+                .rounded(px(7.0))
                 .border_1()
-                .border_color(move || theme().input)
+                .border_color(color::BORDER)
                 .bg(move || {
                     if current() == Some(choice) {
-                        theme().muted
+                        color::SELECTED
                     } else {
-                        theme().background
+                        color::CARD
                     }
                 })
-                .child(text(choice.label()).text_color(move || theme().foreground)),
+                .child(text(choice.label()).text_color(color::TEXT)),
         );
     }
     view()
         .gap_2()
         .pt_3()
-        .child(text("Lock after the Mac is idle for").text_color(move || theme().foreground))
+        .child(text("Lock after the Mac is idle for").text_color(color::TEXT))
         .child(row)
         .child(
             text(move || {
@@ -207,11 +209,10 @@ fn auto_lock_section() -> impl IntoElement {
                     })
             })
             .test_id("auto-lock-note")
-            .text_color(move || theme().muted_foreground),
+            .text_color(color::MUTED),
         )
         .child(
-            text("It also locks when the Mac sleeps, and on Lock (⌘L).")
-                .text_color(move || theme().muted_foreground),
+            text("It also locks when the Mac sleeps, and on Lock (⌘L).").text_color(color::MUTED),
         )
 }
 
@@ -229,30 +230,19 @@ fn charlotte_section() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(
-                    text("Show in Charlotte")
-                        .flex_1()
-                        .text_color(move || theme().foreground),
-                )
+                .child(text("Show in Charlotte").flex_1().text_color(color::TEXT))
                 .child(
                     button()
                         .on_press(move || crate::charlotte::set_enabled(!on()))
                         .test_id("charlotte-toggle")
                         .px_3()
                         .py_1()
-                        .rounded(move || theme().radius)
+                        .rounded(px(7.0))
                         .border_1()
-                        .border_color(move || theme().input)
-                        .bg(move || {
-                            if on() {
-                                theme().muted
-                            } else {
-                                theme().background
-                            }
-                        })
+                        .border_color(color::BORDER)
+                        .bg(move || if on() { color::SELECTED } else { color::CARD })
                         .child(
-                            text(move || if on() { "On" } else { "Off" })
-                                .text_color(move || theme().foreground),
+                            text(move || if on() { "On" } else { "Off" }).text_color(color::TEXT),
                         ),
                 ),
         )
@@ -269,13 +259,13 @@ fn charlotte_section() -> impl IntoElement {
                     })
             })
             .test_id("charlotte-note")
-            .text_color(move || theme().muted_foreground),
+            .text_color(color::MUTED),
         )
         .child(
             text(
                 "Charlotte (signed by the same developer as lisette) can then list your \
                  items and ask lisette to copy one. Passwords never leave lisette.",
             )
-            .text_color(move || theme().muted_foreground),
+            .text_color(color::MUTED),
         )
 }

@@ -127,15 +127,31 @@ fn reveal_copy_clear_totp_notes_and_auto_lock() {
 
     // TOTP: the code shown and copied is the current one.
     let totp = Totp::parse(SECRET).unwrap();
+    // Shown in two groups of three ("123 456"), beside the seconds left.
+    let grouped = |c: &str| format!("{} {}", &c[..3], &c[3..]);
+    let before = totp.code_now().code;
     let shown = app
         .screen()
         .texts()
         .into_iter()
-        .find(|t| t.contains(" s") && t.len() > 6 && t.as_bytes()[0].is_ascii_digit())
+        .find(|t| {
+            t.len() == 7 && t.as_bytes()[3] == b' ' && t.replace(' ', "").parse::<u32>().is_ok()
+        })
         .map(str::to_owned);
-    let shown = shown.expect("a TOTP line");
-    let now = totp.code_now().code;
-    assert!(shown.starts_with(&now) || shown.contains("·"), "{shown}");
+    let shown = shown.expect("the code");
+    let after = totp.code_now().code;
+    // The code may turn over between the two readings of the clock.
+    assert!(
+        shown == grouped(&before) || shown == grouped(&after),
+        "{shown} vs {before}/{after}"
+    );
+    assert!(
+        app.screen().texts().iter().any(|t| t.ends_with(" s")
+            && t.trim_end_matches(" s")
+                .parse::<u32>()
+                .is_ok_and(|n| n <= 30)),
+        "seconds left"
+    );
     app.press("id:copy-totp").unwrap();
     wait(
         &mut app,
@@ -144,7 +160,7 @@ fn reveal_copy_clear_totp_notes_and_auto_lock() {
     let copied = clipboard.memory_text().unwrap();
     assert_eq!(copied.len(), 6);
     assert!(
-        shown.starts_with(&copied) || copied == totp.code_now().code,
+        shown == grouped(&copied) || copied == totp.code_now().code,
         "{copied} vs {shown}"
     );
 

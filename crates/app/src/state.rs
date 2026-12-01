@@ -75,6 +75,56 @@ pub struct AppConfig {
     /// and install Charlotte's manifest (the app; tests use the handler
     /// without either).
     pub charlotte: bool,
+    /// Dev only (the `shots` example): what the app does by itself once
+    /// it starts, to show a page for a screenshot.
+    #[cfg(feature = "shots")]
+    pub demo: Option<Demo>,
+}
+
+/// Dev only: signs in as `email` with `password` and `kdf`, then selects
+/// row `select` of the list, and locks again when `lock` is set.
+#[cfg(feature = "shots")]
+#[derive(Clone, Default)]
+pub struct Demo {
+    pub email: String,
+    pub kdf: String,
+    pub password: String,
+    pub select: usize,
+    pub query: String,
+    pub lock: bool,
+    pub stay_signed_out: bool,
+    pub edit: bool,
+}
+
+#[cfg(feature = "shots")]
+pub(crate) fn run_demo() {
+    let Some(d) = app_config().demo else { return };
+    if d.stay_signed_out {
+        draft().update(|x| x.email = d.email.clone());
+        return;
+    }
+    set_password(&d.password);
+    sign_in(d.email.clone(), d.kdf.parse().ok());
+    let seen = std::cell::Cell::new(false);
+    effect(move || {
+        if ui().with(|u| u.page) == Page::Vault && !seen.replace(true) {
+            list_state().update(|l| {
+                l.query = d.query.clone();
+                l.selected = d.select;
+            });
+            if d.lock {
+                lock();
+            }
+            if d.edit {
+                let id = list(&Category::All, &d.query)
+                    .get(d.select)
+                    .map(|e| e.id.clone());
+                if let Some(id) = id {
+                    begin_edit(&id);
+                }
+            }
+        }
+    });
 }
 
 impl AppConfig {
@@ -95,6 +145,8 @@ impl AppConfig {
             biometrics: Biometrics::none(),
             return_focus: false,
             charlotte: false,
+            #[cfg(feature = "shots")]
+            demo: None,
         }
     }
 }

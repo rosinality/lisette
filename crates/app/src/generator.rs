@@ -4,7 +4,9 @@
 //! editor, where Use puts it in the password field.
 
 use lisette_core::generator::{PASSPHRASE_WORDS, PASSWORD_LENGTHS};
-use nsh_base::{button, input, theme};
+use nsh_base::{button, input};
+
+use crate::look::color;
 use nsh_core::{desktop::WindowKind, element::desktop::window, prelude::*};
 use zeroize::Zeroizing;
 
@@ -28,7 +30,7 @@ pub(crate) fn generator_window() -> impl IntoElement {
                 .flex_1()
                 .p_4()
                 .gap_3()
-                .bg(move || theme().background)
+                .bg(color::BACKGROUND)
                 .child(panel(view().flex_row().gap_2().child(choice(
                     || "Copy".into(),
                     "gen-copy",
@@ -43,7 +45,7 @@ pub(crate) fn generator_window() -> impl IntoElement {
                 .child(
                     text(move || ui().with(|u| u.notice.clone().unwrap_or_default()))
                         .test_id("gen-notice")
-                        .text_color(move || theme().muted_foreground),
+                        .text_color(color::MUTED),
                 )
         })
 }
@@ -91,7 +93,7 @@ pub(crate) fn panel(actions: impl IntoElement) -> impl IntoElement {
             text(move || generator().with(|g| g.value.clone()))
                 .test_id("gen-value")
                 .font_family("monospace")
-                .text_color(move || theme().foreground),
+                .text_color(color::TEXT),
         )
         .child(
             text(move || {
@@ -108,7 +110,7 @@ pub(crate) fn panel(actions: impl IntoElement) -> impl IntoElement {
                 })
             })
             .test_id("gen-strength")
-            .text_color(move || theme().muted_foreground),
+            .text_color(color::MUTED),
         )
         .child(dynamic(move || {
             if passphrase() {
@@ -204,7 +206,7 @@ fn passphrase_rules() -> impl IntoElement {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(text("Separator").text_color(move || theme().muted_foreground))
+                .child(text("Separator").text_color(color::MUTED))
                 .child(
                     input()
                         .test_id("gen-separator")
@@ -218,9 +220,9 @@ fn passphrase_rules() -> impl IntoElement {
                         .px_2()
                         .py_1()
                         .border_1()
-                        .border_color(move || theme().input)
-                        .rounded(move || theme().radius)
-                        .text_color(move || theme().foreground),
+                        .border_color(color::BORDER)
+                        .rounded(px(7.0))
+                        .text_color(color::TEXT),
                 )
                 .child(choice(
                     || "Capitalize".into(),
@@ -248,7 +250,7 @@ fn stepper(
         .flex_row()
         .items_center()
         .gap_2()
-        .child(text(label).text_color(move || theme().muted_foreground))
+        .child(text(label).text_color(color::MUTED))
         .child(choice(
             || "−".into(),
             less,
@@ -271,9 +273,9 @@ fn stepper(
                 .px_2()
                 .py_1()
                 .border_1()
-                .border_color(move || theme().input)
-                .rounded(move || theme().radius)
-                .text_color(move || theme().foreground),
+                .border_color(color::BORDER)
+                .rounded(px(7.0))
+                .text_color(color::TEXT),
         )
         .child(choice(
             || "+".into(),
@@ -298,16 +300,10 @@ pub(crate) fn choice(
         .test_id(test)
         .px_3()
         .py_1()
-        .rounded(move || theme().radius)
+        .rounded(px(7.0))
         .border_1()
-        .border_color(move || theme().input)
-        .bg(move || {
-            if on() {
-                theme().muted
-            } else {
-                theme().background
-            }
-        })
+        .border_color(color::BORDER)
+        .bg(move || if on() { color::SELECTED } else { color::CARD })
         .active(|s| s.opacity(0.6))
-        .child(text(label).text_color(move || theme().foreground))
+        .child(text(label).text_color(color::TEXT))
 }

@@ -11,6 +11,7 @@ mod editor;
 mod focus;
 mod generator;
 mod idle;
+mod look;
 mod provider;
 mod quick;
 mod settings;
@@ -18,9 +19,10 @@ mod state;
 pub mod tokens;
 
 use lisette_core::Kdf;
-use nsh_base::{button, input, theme};
+use look::{Icon, color};
+use nsh_base::{button, input};
 use nsh_core::{
-    desktop::{MenuRole, QuitMode},
+    desktop::{MenuRole, QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes},
     element::{
         KeyOptions, Position,
         desktop::{
@@ -31,6 +33,8 @@ use nsh_core::{
     keymap::When,
     prelude::*,
 };
+#[cfg(feature = "shots")]
+pub use state::Demo;
 pub use state::{AppConfig, configure};
 use state::{Page, list_state, ui};
 
@@ -126,6 +130,8 @@ pub fn App() -> impl IntoElement {
         );
     });
     state::load_shortcut();
+    #[cfg(feature = "shots")]
+    state::run_demo();
     view()
         .child(main_window(page))
         .child(quick::quick_window())
@@ -148,11 +154,21 @@ fn main_window(page: Memo<Page>) -> impl IntoElement {
             }
         })
         .title("lisette")
+        // The app draws the title bar: the sidebar runs up to the top, the
+        // toolbar sits beside the window controls (as in Mail or 1Password).
+        .attributes(|| {
+            let mut bar = TitleBarOptions::default();
+            bar.style = TitleBarStyle::Hidden;
+            bar.height = Some(px(TITLE_BAR));
+            let mut a = WindowAttributes::default();
+            a.title_bar = Some(bar);
+            a
+        })
         .default_size(size(px(1080.0), px(640.0)))
         .content(move || {
             view()
                 .flex_1()
-                .bg(move || theme().background)
+                .bg(color::BACKGROUND)
                 .child(dynamic(move || match page.get() {
                     Page::SignIn => sign_in_page().into_element(),
                     Page::Working => working_page().into_element(),
@@ -163,47 +179,36 @@ fn main_window(page: Memo<Page>) -> impl IntoElement {
         })
 }
 
+/// The height of the title bar the app draws.
+const TITLE_BAR: f32 = 52.0;
+
 fn field(placeholder: &str) -> nsh_core::element::Input {
     input()
         .placeholder(placeholder.to_owned())
         .px_3()
         .py_2()
         .border_1()
-        .border_color(move || theme().input)
-        .rounded(move || theme().radius)
-        .text_color(move || theme().foreground)
+        .border_color(color::BORDER)
+        .bg(color::CARD)
+        .rounded(px(7.0))
+        .text_color(color::TEXT)
 }
 
 fn primary_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .px_4()
-        .py_2()
-        .rounded(move || theme().radius)
-        .bg(move || theme().primary)
-        .active(|s| s.opacity(0.6))
-        .child(text(label).text_color(move || theme().primary_foreground))
+    look::primary(label, on_press)
 }
 
 fn plain_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .px_4()
-        .py_2()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().input)
-        .active(|s| s.opacity(0.6))
-        .child(text(label).text_color(move || theme().foreground))
+    look::secondary(label, on_press)
 }
 
 /// A muted line whose text follows the signals it reads.
 fn muted_line(content: impl Fn() -> String + 'static) -> nsh_core::element::Text {
-    text(content).text_color(move || theme().muted_foreground)
+    text(content).text_sm().text_color(color::MUTED)
 }
 
-fn muted(content: impl Into<String>) -> impl IntoElement {
-    text(content.into()).text_color(move || theme().muted_foreground)
+fn muted(content: impl Into<String>) -> nsh_core::element::Text {
+    text(content.into()).text_sm().text_color(color::MUTED)
 }
 
 fn error_line() -> impl IntoElement {
@@ -212,18 +217,53 @@ fn error_line() -> impl IntoElement {
         || {
             text(move || ui().with(|u| u.error.clone().unwrap_or_default()))
                 .test_id("error")
-                .text_color(move || theme().destructive)
+                .text_sm()
+                .text_color(color::DANGER)
         },
     )
 }
 
+/// lisette's icon, for the pages before the vault opens.
+fn app_icon(size: f32) -> impl IntoElement {
+    use base64::Engine;
+    thread_local! {
+        static SRC: String = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD
+                .encode(include_bytes!("../../../assets/icon/AppIcon_160.png"))
+        );
+    }
+    image(SRC.with(Clone::clone))
+        .w(px(size))
+        .h(px(size))
+        .rounded(px(size * 0.22))
+}
+
+/// A page with one thing to do: lisette's icon over a column of fields.
 fn centered(content: impl IntoElement) -> impl IntoElement {
     view()
         .flex_1()
         .items_center()
         .justify_center()
         .p_6()
-        .child(view().w(px(360.0)).gap_3().child(content))
+        .bg(color::DETAIL)
+        .window_drag(true)
+        .child(
+            view()
+                .w(px(360.0))
+                .gap_3()
+                .child(view().items_center().pb_2().child(app_icon(72.0)))
+                .child(content),
+        )
+}
+
+fn title(t: &'static str) -> impl IntoElement {
+    view().items_center().child(
+        text(t)
+            .text_xl()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color::TEXT),
+    )
 }
 
 fn sign_in_page() -> impl IntoElement {
@@ -246,11 +286,7 @@ fn sign_in_page() -> impl IntoElement {
     centered(
         view()
             .gap_3()
-            .child(
-                text("Sign in to Bitwarden")
-                    .text_color(move || theme().foreground)
-                    .text_lg(),
-            )
+            .child(title("Sign in to Bitwarden"))
             .child(
                 field("Email")
                     .test_id("email")
@@ -271,10 +307,15 @@ fn sign_in_page() -> impl IntoElement {
                     .value(move || draft.with(|d| d.kdf.clone()))
                     .on_change(move |s: &str| draft.update(|d| d.kdf = s.to_owned())),
             )
-            .child(muted(
-                "From the web vault: Settings → Security → Keys. bitwarden.com hides an account's \
-                 real settings from apps other than its website, so lisette asks for them once.",
-            ))
+            .child(
+                text(
+                    "From the web vault: Settings → Security → Keys. bitwarden.com hides an \
+                     account's real settings from apps other than its website, so lisette asks \
+                     for them once.",
+                )
+                .text_xs()
+                .text_color(color::MUTED),
+            )
             .child(primary_button("Sign in", submit))
             .child(error_line()),
     )
@@ -282,7 +323,9 @@ fn sign_in_page() -> impl IntoElement {
 
 fn working_page() -> impl IntoElement {
     centered(
-        text(move || ui().with(|u| u.message.clone())).text_color(move || theme().muted_foreground),
+        view()
+            .items_center()
+            .child(text(move || ui().with(|u| u.message.clone())).text_color(color::MUTED)),
     )
 }
 
@@ -291,8 +334,11 @@ fn code_page() -> impl IntoElement {
         view()
             .gap_3()
             .child(
-                text(move || ui().with(|u| u.message.clone()))
-                    .text_color(move || theme().foreground),
+                view().items_center().child(
+                    text(move || ui().with(|u| u.message.clone()))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color::TEXT),
+                ),
             )
             .child(
                 field("Code")
@@ -305,8 +351,16 @@ fn code_page() -> impl IntoElement {
                 view()
                     .flex_row()
                     .gap_2()
-                    .child(primary_button("Continue", state::submit_code))
-                    .child(plain_button("Cancel", state::cancel_sign_in)),
+                    .child(
+                        view()
+                            .flex_1()
+                            .child(plain_button("Cancel", state::cancel_sign_in)),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .child(primary_button("Continue", state::submit_code)),
+                    ),
             ),
     )
 }
@@ -315,21 +369,20 @@ fn locked_page() -> impl IntoElement {
     centered(
         view()
             .gap_3()
+            .child(title("lisette is locked"))
             .child(
-                text("lisette is locked")
-                    .text_color(move || theme().foreground)
-                    .text_lg(),
-            )
-            .child(
-                text(move || {
-                    ui().with(|u| u.synced_at)
-                        .map(|t| {
-                            format!("Vault synced {}. Unlocking works offline.", state::ago(t))
-                        })
-                        .unwrap_or_default()
-                })
-                .test_id("synced")
-                .text_color(move || theme().muted_foreground),
+                view().items_center().child(
+                    text(move || {
+                        ui().with(|u| u.synced_at)
+                            .map(|t| {
+                                format!("Vault synced {}. Unlocking works offline.", state::ago(t))
+                            })
+                            .unwrap_or_default()
+                    })
+                    .test_id("synced")
+                    .text_sm()
+                    .text_color(color::MUTED),
+                ),
             )
             .child(
                 field("Master password")
@@ -339,22 +392,34 @@ fn locked_page() -> impl IntoElement {
                     .on_change(|s: &str| state::set_password(s))
                     .on_submit(|_: &str| state::unlock()),
             )
-            .child(
-                view()
-                    .flex_row()
-                    .gap_2()
-                    .child(primary_button("Unlock", state::unlock))
-                    .child(when(
-                        move || ui().with(|u| u.touch_id_on && u.password_since_launch),
-                        || plain_button("Unlock with Touch ID", state::unlock_touch_id),
-                    ))
-                    .child(plain_button("Sign out", state::sign_out)),
-            )
+            .child(primary_button("Unlock", state::unlock))
+            .child(when(
+                move || ui().with(|u| u.touch_id_on && u.password_since_launch),
+                || {
+                    look::secondary("Unlock with Touch ID", state::unlock_touch_id)
+                        .child(look::icon(Icon::Fingerprint, 16.0, || color::ACCENT))
+                },
+            ))
             .child(when(
                 move || ui().with(|u| u.touch_id_on && !u.password_since_launch),
-                || muted("Touch ID unlock works after the first unlock with the master password."),
+                || {
+                    view().items_center().child(muted(
+                        "Touch ID unlock works after the first unlock with the master password.",
+                    ))
+                },
             ))
-            .child(error_line()),
+            .child(error_line())
+            .child(
+                view().items_center().pt_4().child(
+                    button()
+                        .on_press(state::sign_out)
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .hover(|s| s.bg(color::HOVER))
+                        .child(text("Sign out").text_sm().text_color(color::MUTED)),
+                ),
+            ),
     )
 }
 
@@ -388,21 +453,134 @@ fn vault_page() -> impl IntoElement {
 
     view()
         .flex_1()
+        .bg(color::BACKGROUND)
         .on_key_down(|_: &KeyEvent| state::activity())
         .on_mouse_move(|_: &MouseEvent| state::activity())
         .on_press_down(|_: &PressEvent| state::activity())
+        .flex_row()
         .child(list_keys)
+        .child(sidebar())
         .child(
             view()
+                .flex_1()
+                .child(toolbar())
+                .child(
+                    view()
+                        .flex_1()
+                        .flex_row()
+                        .child(
+                            view()
+                                .w(px(300.0))
+                                .bg(color::LIST)
+                                .border_r_1()
+                                .border_color(color::BORDER)
+                                .child(when(
+                                    move || {
+                                        list_state().with(|l| {
+                                            !l.query.trim().is_empty()
+                                                && l.category != Category::All
+                                        })
+                                    },
+                                    || view().px_4().pt_2().child(muted("Searching all items")),
+                                ))
+                                .child(when(
+                                    move || ui().with(|u| u.sync_note.is_some()),
+                                    move || {
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .mx_2()
+                                            .mt_2()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded(px(8.0))
+                                            .bg(color::WARNING_BG)
+                                            .child(look::icon(Icon::Sync, 14.0, || color::DANGER))
+                                            .child(
+                                                text(move || {
+                                                    ui().with(|u| {
+                                                        u.sync_note.clone().unwrap_or_default()
+                                                    })
+                                                })
+                                                .test_id("sync-note")
+                                                .flex_1()
+                                                .text_xs()
+                                                .text_color(color::TEXT),
+                                            )
+                                    },
+                                ))
+                                .child(when(
+                                    move || count() == 0,
+                                    move || {
+                                        view().items_center().p_6().child(muted(
+                                            if list_state()
+                                                .with_untracked(|l| l.query.trim().is_empty())
+                                            {
+                                                "No items here"
+                                            } else {
+                                                "No items match"
+                                            },
+                                        ))
+                                    },
+                                ))
+                                .child(
+                                    virtual_list(count, move |at: Position| row(at, rows))
+                                        .keys(move || {
+                                            rows.with(|r| {
+                                                r.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+                                            })
+                                        })
+                                        .estimated_item_size(px(56.0))
+                                        .flex_1(),
+                                ),
+                        )
+                        .child({
+                            let editing = computed(move || state::editor().with(|e| e.open));
+                            dynamic(move || {
+                                if editing.get() {
+                                    editor::editor_pane().into_element()
+                                } else {
+                                    detail(selected).into_element()
+                                }
+                            })
+                        }),
+                )
+                .child(status_bar(count)),
+        )
+}
+
+/// Search, then the vault's actions.
+fn toolbar() -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_3()
+        .h(px(TITLE_BAR))
+        .window_drag(true)
+        .border_b_1()
+        .border_color(color::BORDER)
+        .child(
+            view()
+                .flex_1()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .p_3()
+                .pl_3()
+                .mr_2()
+                .rounded(px(8.0))
+                .bg(color::FIELD)
+                .child(look::icon(Icon::Search, 16.0, || color::MUTED))
                 .child(
-                    field("Search")
+                    input()
+                        .placeholder("Search vault".to_owned())
                         .test_id("search")
                         .auto_focus(true)
                         .flex_1()
+                        .py_2()
+                        .pr_3()
+                        .text_color(color::TEXT)
                         .value(move || list_state().with(|l| l.query.clone()))
                         .on_change(move |s: &str| {
                             list_state().update(|l| {
@@ -410,105 +588,105 @@ fn vault_page() -> impl IntoElement {
                                 l.selected = 0;
                             });
                         }),
-                )
-                .child(when(
-                    move || ui().with(|u| u.touch_id_available),
-                    || {
-                        button()
-                            .on_press(state::toggle_touch_id)
-                            .test_id("touch-id-toggle")
-                            .px_4()
-                            .py_2()
-                            .rounded(move || theme().radius)
-                            .border_1()
-                            .border_color(move || theme().input)
-                            .active(|s| s.opacity(0.6))
-                            .child(
-                                text(move || {
-                                    if ui().with(|u| u.touch_id_on) {
-                                        "Touch ID: on"
-                                    } else {
-                                        "Touch ID: off"
-                                    }
-                                })
-                                .text_color(move || theme().foreground),
-                            )
-                    },
-                ))
-                .child(plain_button("New", state::new_item))
-                .child(plain_button("Sync now", state::sync_now))
-                .child(plain_button("Lock", state::lock)),
+                ),
         )
+        .child(
+            button()
+                .on_press(state::new_item)
+                .test_id("new-item")
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .pl_2()
+                .pr_3()
+                .py_1()
+                .rounded(px(7.0))
+                .bg(color::ACCENT)
+                .active(|s| s.opacity(0.75))
+                .child(look::icon(Icon::Plus, 16.0, || color::ON_ACCENT))
+                .child(
+                    text("New")
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color::ON_ACCENT),
+                ),
+        )
+        .child(look::tool(
+            Icon::Sync,
+            "Sync now",
+            "sync-now",
+            state::sync_now,
+        ))
+        .child(look::tool(Icon::Lock, "Lock", "lock", state::lock))
+        .child(when(
+            move || ui().with(|u| u.touch_id_available),
+            || {
+                button()
+                    .on_press(state::toggle_touch_id)
+                    .test_id("touch-id-toggle")
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.0))
+                    .hover(|s| s.bg(color::HOVER))
+                    .child(look::icon(Icon::Fingerprint, 16.0, move || {
+                        if ui().with(|u| u.touch_id_on) {
+                            color::ACCENT
+                        } else {
+                            color::MUTED
+                        }
+                    }))
+                    .child(
+                        text(move || {
+                            if ui().with(|u| u.touch_id_on) {
+                                "Touch ID: on"
+                            } else {
+                                "Touch ID: off"
+                            }
+                        })
+                        .text_sm()
+                        .text_color(color::TEXT),
+                    )
+            },
+        ))
+}
+
+/// The bottom line: how many items show and when the vault synced, a sync
+/// problem, and the last notice (copied, saved, cleared).
+fn status_bar(count: impl Fn() -> usize + Copy + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .px_3()
+        .py_1()
+        .border_t_1()
+        .border_color(color::BORDER)
+        .bg(color::SIDEBAR)
+        .child(
+            text(move || {
+                let synced = ui()
+                    .with(|u| u.synced_at)
+                    .map(state::ago)
+                    .unwrap_or_default();
+                format!(
+                    "{} of {} items · synced {synced}",
+                    count(),
+                    state::item_count()
+                )
+            })
+            .text_xs()
+            .text_color(color::MUTED),
+        )
+        .child(view().flex_1())
         .child(
             text(move || ui().with(|u| u.notice.clone().unwrap_or_default()))
                 .test_id("notice")
-                .text_color(move || theme().muted_foreground)
-                .px_3()
-                .pb_1(),
-        )
-        .child(
-            view()
-                .flex_1()
-                .flex_row()
-                .child(sidebar())
-                .child(
-                    view()
-                        .w(px(300.0))
-                        .child(
-                            text(move || {
-                                let synced = ui()
-                                    .with(|u| u.synced_at)
-                                    .map(state::ago)
-                                    .unwrap_or_default();
-                                format!(
-                                    "{} of {} items · synced {synced}",
-                                    count(),
-                                    state::item_count()
-                                )
-                            })
-                            .text_color(move || theme().muted_foreground)
-                            .px_3()
-                            .pb_1(),
-                        )
-                        .child(when(
-                            move || {
-                                list_state().with(|l| {
-                                    !l.query.trim().is_empty() && l.category != Category::All
-                                })
-                            },
-                            || muted("Searching all items").into_element(),
-                        ))
-                        .child(when(
-                            move || ui().with(|u| u.sync_note.is_some()),
-                            move || {
-                                text(move || ui().with(|u| u.sync_note.clone().unwrap_or_default()))
-                                    .test_id("sync-note")
-                                    .text_color(move || theme().muted_foreground)
-                                    .px_3()
-                                    .pb_1()
-                            },
-                        ))
-                        .child(
-                            virtual_list(count, move |at: Position| row(at, rows))
-                                .keys(move || {
-                                    rows.with(|r| {
-                                        r.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
-                                    })
-                                })
-                                .estimated_item_size(px(48.0))
-                                .flex_1(),
-                        ),
-                )
-                .child({
-                    let editing = computed(move || state::editor().with(|e| e.open));
-                    dynamic(move || {
-                        if editing.get() {
-                            editor::editor_pane().into_element()
-                        } else {
-                            detail(selected).into_element()
-                        }
-                    })
-                }),
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color::ACCENT),
         )
 }
 
@@ -588,6 +766,25 @@ fn category_id(c: &Category) -> &'static str {
     }
 }
 
+fn category_icon(c: &Category) -> Icon {
+    use lisette_client::items::Kind;
+    match c {
+        Category::All => Icon::All,
+        Category::Favorites => Icon::Star,
+        Category::NoFolder => Icon::NoFolder,
+        Category::Kind(k) => match k {
+            Kind::Login => Icon::Login,
+            Kind::Note => Icon::Note,
+            Kind::Card => Icon::Card,
+            Kind::Identity => Icon::Identity,
+            Kind::SshKey => Icon::SshKey,
+            Kind::Other => Icon::Other,
+        },
+        Category::Folder(_) => Icon::Folder,
+        Category::Collection(_) => Icon::Collection,
+    }
+}
+
 /// The sidebar: all items, favorites, kinds, folders, collections, each
 /// with its count. Choosing one clears the search.
 fn sidebar() -> impl IntoElement {
@@ -595,47 +792,81 @@ fn sidebar() -> impl IntoElement {
         ui().with(|u| u.version);
         state::sidebar()
     });
-    scroll().w(px(190.0)).child(dynamic(move || {
-        let mut col = view().gap_1().p_2();
-        for item in items.get() {
-            if let Some(h) = item.heading {
-                col = col.child(muted(h).into_element());
-            }
-            let c = item.category.clone();
-            let chosen = c.clone();
-            col = col.child(
-                button()
-                    .on_press(move || {
-                        list_state().update(|l| {
-                            l.category = c.clone();
-                            l.query.clear();
-                            l.selected = 0;
+    view()
+        .w(px(210.0))
+        .bg(color::SIDEBAR)
+        .border_r_1()
+        .border_color(color::BORDER)
+        .child(view().h(px(TITLE_BAR)).window_drag(true))
+        .child(scroll().flex_1().child(dynamic(move || {
+            let mut col = view().gap(px(1.0)).px_2().pb_3();
+            for item in items.get() {
+                if let Some(h) = item.heading {
+                    col = col.child(
+                        view().px_2().pt_4().pb_1().child(
+                            text(h)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color::FAINT),
+                        ),
+                    );
+                }
+                let c = item.category.clone();
+                let chosen = move || list_state().with(|l| l.category == c);
+                let pick = item.category.clone();
+                col = col.child(
+                    button()
+                        .on_press(move || {
+                            list_state().update(|l| {
+                                l.category = pick.clone();
+                                l.query.clear();
+                                l.selected = 0;
+                            })
                         })
-                    })
-                    .test_id(category_id(&item.category))
-                    .flex_row()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(move || theme().radius)
-                    .bg(move || {
-                        if list_state().with(|l| l.category == chosen) {
-                            theme().muted
-                        } else {
-                            theme().background
-                        }
-                    })
-                    .child(
-                        text(item.label.clone())
-                            .text_color(move || theme().foreground)
-                            .truncate(),
-                    )
-                    .child(muted(item.count.to_string())),
-            );
-        }
-        col.into_element()
-    }))
+                        .test_id(category_id(&item.category))
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg({
+                            let chosen = chosen.clone();
+                            move || {
+                                if chosen() {
+                                    color::SELECTED
+                                } else {
+                                    color::SIDEBAR
+                                }
+                            }
+                        })
+                        .hover(|s| s.bg(color::HOVER))
+                        .child(look::icon(category_icon(&item.category), 16.0, {
+                            let chosen = chosen.clone();
+                            move || {
+                                if chosen() {
+                                    color::ACCENT
+                                } else {
+                                    color::MUTED
+                                }
+                            }
+                        }))
+                        .child(
+                            text(item.label.clone())
+                                .flex_1()
+                                .text_sm()
+                                .text_color(color::TEXT)
+                                .truncate(),
+                        )
+                        .child(
+                            text(item.count.to_string())
+                                .text_xs()
+                                .text_color(color::FAINT),
+                        ),
+                );
+            }
+            col.into_element()
+        })))
 }
 
 fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl IntoElement {
@@ -643,70 +874,66 @@ fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl Into
     let is_selected = move || list_state().with(|l| l.selected) == at.index();
     button()
         .on_press(move || list_state().update(|l| l.selected = at.index()))
-        .px_3()
-        .py_2()
-        .bg(move || {
-            if is_selected() {
-                theme().muted
-            } else {
-                theme().background
-            }
-        })
-        .child(
-            text(move || entry.with(|e| e.as_ref().map(|e| e.name.clone()).unwrap_or_default()))
-                .text_color(move || theme().foreground)
-                .truncate(),
-        )
-        .child(
-            text(move || {
-                entry.with(|e| {
-                    e.as_ref()
-                        .map(|e| {
-                            e.username
-                                .clone()
-                                .or_else(|| e.host.clone())
-                                .unwrap_or_else(|| e.kind.label().to_owned())
-                        })
-                        .unwrap_or_default()
-                })
-            })
-            .text_color(move || theme().muted_foreground)
-            .truncate(),
-        )
-}
-
-/// One labelled line of the details pane, with optional buttons.
-fn detail_row(
-    label: &'static str,
-    value: impl IntoElement,
-    buttons: impl IntoElement,
-) -> impl IntoElement {
-    view().gap_1().child(muted(label)).child(
-        view()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(value)
-            .child(buttons),
-    )
-}
-
-fn small_button(
-    label: impl Fn() -> String + 'static,
-    test: &'static str,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .test_id(test)
         .px_2()
-        .py_1()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().input)
-        .active(|s| s.opacity(0.6))
-        .child(text(label).text_color(move || theme().foreground))
+        .py(px(1.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px_2()
+                .py_2()
+                .rounded(px(8.0))
+                .bg(move || {
+                    if is_selected() {
+                        color::SELECTED
+                    } else {
+                        color::LIST
+                    }
+                })
+                .child(dynamic(move || {
+                    entry.with(|e| match e {
+                        Some(e) => look::tile(e.kind, &e.name, 32.0).into_element(),
+                        None => view().into_element(),
+                    })
+                }))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(
+                            text(move || {
+                                entry.with(|e| {
+                                    e.as_ref().map(|e| e.name.clone()).unwrap_or_default()
+                                })
+                            })
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(color::TEXT)
+                            .truncate(),
+                        )
+                        .child(
+                            text(move || {
+                                entry.with(|e| {
+                                    e.as_ref()
+                                        .map(|e| {
+                                            e.username
+                                                .clone()
+                                                .or_else(|| e.host.clone())
+                                                .unwrap_or_else(|| e.kind.label().to_owned())
+                                        })
+                                        .unwrap_or_default()
+                                })
+                            })
+                            .text_sm()
+                            .text_color(color::MUTED)
+                            .truncate(),
+                        ),
+                )
+                .child(when(
+                    move || entry.with(|e| e.as_ref().is_some_and(|e| e.favorite)),
+                    || look::icon(Icon::Star, 14.0, || color::ACCENT),
+                )),
+        )
 }
 
 /// In place of an item's password, code and notes while it asks for the
@@ -714,16 +941,24 @@ fn small_button(
 /// field (which takes the focus then, not as the list moves past).
 fn reprompt_box() -> impl IntoElement {
     let asking = move || state::reprompt().with(|r| r.asking.is_some());
-    view()
-        .gap_2()
+    look::card()
+        .py_3()
+        .gap_3()
         .test_id("reprompt")
-        .child(muted(
-            "This item asks for your master password before its password, code and notes show.",
-        ))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(look::icon(Icon::Shield, 20.0, || color::ACCENT))
+                .child(view().flex_1().child(muted(
+                    "This item asks for your master password before its password, code and notes show.",
+                ))),
+        )
         .child(when(
             move || !asking(),
             || {
-                view().flex_row().child(small_button(
+                view().flex_row().child(look::chip(
                     || "Enter master password".into(),
                     "reprompt-start",
                     state::ask_selected,
@@ -767,10 +1002,46 @@ fn reprompt_box() -> impl IntoElement {
                             state::reprompt().with(|r| r.error.clone().unwrap_or_default())
                         })
                         .test_id("reprompt-error")
-                        .text_color(move || theme().destructive)
+                        .text_sm()
+                        .text_color(color::DANGER)
                     },
                 ))
         }))
+}
+
+/// The details pane with nothing selected: what the keys do.
+fn nothing_selected() -> impl IntoElement {
+    let line = |keys: &'static str, what: &'static str| {
+        view()
+            .flex_row()
+            .gap_3()
+            .child(
+                view().w(px(70.0)).items_end().child(
+                    text(keys)
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color::TEXT),
+                ),
+            )
+            .child(muted(what))
+    };
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap_4()
+        .child(look::icon(Icon::Lock, 40.0, || color::FAINT))
+        .child(muted("No item selected"))
+        .child(
+            view()
+                .gap_1()
+                .child(line("Return", "copies the password"))
+                .child(line("⌘U", "copies the username"))
+                .child(line("⌘T", "copies the code"))
+                .child(line("⌘N", "makes a new item"))
+                .child(line("⌘R", "syncs"))
+                .child(line("⌘L", "locks")),
+        )
 }
 
 fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElement {
@@ -843,242 +1114,352 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
     });
     set_interval(std::time::Duration::from_secs(1), refresh);
 
-    let text_of = move |f: fn(&lisette_client::items::Entry) -> Option<String>| {
-        move || selected.with(|e| e.as_ref().and_then(f).unwrap_or_default())
-    };
     view()
         .flex_1()
-        .p_4()
-        .gap_3()
-        .border_l_1()
-        .border_color(move || theme().input)
-        .child(
-            view()
-                .gap_1()
-                .child(
-                    text(text_of(|e| Some(e.name.clone())))
-                        .test_id("detail-name")
-                        .text_color(move || theme().foreground)
-                        .text_lg(),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            text(move || {
-                                selected.with(|e| {
-                                    e.as_ref()
-                                        .map(|e| {
-                                            match e.folder_id.as_deref().and_then(state::folder_name) {
-                                                Some(f) => format!("{} · {f}", e.kind.label()),
-                                                None => e.kind.label().to_owned(),
-                                            }
-                                        })
-                                        .unwrap_or_default()
-                                })
-                            })
-                            .test_id("detail-kind")
-                            .text_color(move || theme().muted_foreground),
-                        )
-                        .child(when(
-                            move || selected.with(Option::is_some),
-                            move || {
-                                small_button(
-                                    || "Edit".into(),
-                                    "edit-item",
-                                    on_id(state::begin_edit),
-                                )
-                            },
-                        )),
-                ),
-        )
-        .child(when(has(|e| e.username.is_some()), move || {
-            detail_row(
-                "Username",
-                text(text_of(|e| e.username.clone()))
-                    .test_id("detail-username")
-                    .text_color(move || theme().foreground),
-                small_button(
-                    || "Copy".into(),
-                    "copy-username",
-                    on_id(|i| {
-                        state::copy(Field::Username, i);
-                    }),
-                ),
-            )
-        }))
-        .child(when(move || locked.get(), reprompt_box))
-        .child(when(secret(|e| e.has_password), move || {
-            detail_row(
-                "Password",
-                text(move || revealed.with(|r| r.clone().unwrap_or_else(|| "••••••••••".into())))
-                    .test_id("detail-password")
-                    .font_family("monospace")
-                    .text_color(move || theme().foreground),
-                view()
-                    .flex_row()
-                    .gap_1()
-                    .child(small_button(
-                        move || {
-                            if revealed.with(Option::is_some) {
-                                "Hide".into()
-                            } else {
-                                "Reveal".into()
-                            }
-                        },
-                        "reveal-password",
-                        toggle_reveal,
-                    ))
-                    .child(small_button(
-                        || "Copy".into(),
-                        "copy-password",
-                        on_id(|i| {
-                            state::copy(Field::Password, i);
-                        }),
-                    )),
-            )
-        }))
+        .bg(color::DETAIL)
         .child(when(
-            secret(|e| e.has_password && e.password_revised.is_some()),
-            move || {
-                muted_line(move || {
-                    selected.with(|e| {
-                        e.as_ref()
-                            .and_then(|e| e.password_revised.as_deref())
-                            .map(|d| format!("Password updated {}", state::local_time(d)))
-                            .unwrap_or_default()
-                    })
-                })
-                .test_id("password-updated")
-            },
+            move || selected.with(Option::is_none),
+            nothing_selected,
         ))
-        .child(when(secret(|e| e.history_count > 0), move || {
-            view()
-                .gap_1()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(view().flex_1().child(muted_line(move || {
-                            selected.with(|e| {
-                                format!(
-                                    "Password history ({})",
-                                    e.as_ref().map_or(0, |e| e.history_count)
+        .child(when(
+            move || selected.with(Option::is_some),
+            move || {
+                let text_of = move |f: fn(&lisette_client::items::Entry) -> Option<String>| {
+                    move || selected.with(|e| e.as_ref().and_then(f).unwrap_or_default())
+                };
+                let header = view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(dynamic(move || {
+                        selected.with(|e| match e {
+                            Some(e) => look::tile(e.kind, &e.name, 48.0).into_element(),
+                            None => view().into_element(),
+                        })
+                    }))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(1.0))
+                            .child(
+                                text(text_of(|e| Some(e.name.clone())))
+                                    .test_id("detail-name")
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color::TEXT),
+                            )
+                            .child(
+                                text(move || {
+                                    selected.with(|e| {
+                                        e.as_ref()
+                                            .map(|e| {
+                                                match e
+                                                    .folder_id
+                                                    .as_deref()
+                                                    .and_then(state::folder_name)
+                                                {
+                                                    Some(f) => format!("{} · {f}", e.kind.label()),
+                                                    None => e.kind.label().to_owned(),
+                                                }
+                                            })
+                                            .unwrap_or_default()
+                                    })
+                                })
+                                .test_id("detail-kind")
+                                .text_sm()
+                                .text_color(color::MUTED),
+                            ),
+                    )
+                    .child(
+                        look::with_icon(Icon::Edit, "Edit", on_id(state::begin_edit))
+                            .test_id("edit-item"),
+                    );
+
+                let username = move || {
+                    when(has(|e| e.username.is_some()), move || {
+                        look::field_row(
+                            "username",
+                            text(text_of(|e| e.username.clone()))
+                                .test_id("detail-username")
+                                .text_color(color::TEXT)
+                                .truncate(),
+                            look::action(
+                                Icon::Copy,
+                                "copy-username",
+                                on_id(|i| {
+                                    state::copy(Field::Username, i);
+                                }),
+                            ),
+                        )
+                    })
+                };
+                let password = move || {
+                    when(secret(|e| e.has_password), move || {
+                        look::field_row(
+                            "password",
+                            view()
+                                .gap_1()
+                                .child(
+                                    text(move || {
+                                        revealed.with(|r| {
+                                            r.clone().unwrap_or_else(|| "••••••••••".into())
+                                        })
+                                    })
+                                    .test_id("detail-password")
+                                    .font_family("monospace")
+                                    .text_color(color::TEXT),
                                 )
-                            })
-                        })))
-                        .child(small_button(
-                            move || {
-                                if history.with(Option::is_some) {
-                                    "Hide".into()
-                                } else {
-                                    "Show".into()
-                                }
-                            },
-                            "show-history",
-                            toggle_history,
-                        )),
-                )
-                .child(dynamic(move || {
-                    let mut col = view().gap_1();
-                    for (n, (password, replaced)) in history.get().unwrap_or_default().into_iter().enumerate() {
-                        col = col.child(
+                                .child(when(secret(|e| e.password_revised.is_some()), move || {
+                                    text(move || {
+                                        selected.with(|e| {
+                                            e.as_ref()
+                                                .and_then(|e| e.password_revised.as_deref())
+                                                .map(|d| {
+                                                    format!(
+                                                        "Password updated {}",
+                                                        state::local_time(d)
+                                                    )
+                                                })
+                                                .unwrap_or_default()
+                                        })
+                                    })
+                                    .test_id("password-updated")
+                                    .text_xs()
+                                    .text_color(color::FAINT)
+                                })),
+                            view()
+                                .flex_row()
+                                .gap_1()
+                                .child(dynamic(move || {
+                                    let glyph = if revealed.with(Option::is_some) {
+                                        Icon::EyeOff
+                                    } else {
+                                        Icon::Eye
+                                    };
+                                    look::action(glyph, "reveal-password", toggle_reveal)
+                                        .into_element()
+                                }))
+                                .child(look::action(
+                                    Icon::Copy,
+                                    "copy-password",
+                                    on_id(|i| {
+                                        state::copy(Field::Password, i);
+                                    }),
+                                )),
+                        )
+                    })
+                };
+                let totp = move || {
+                    when(secret(|e| e.has_totp), move || {
+                        look::field_row(
+                            "one-time password",
                             view()
                                 .flex_row()
                                 .items_center()
-                                .justify_between()
                                 .gap_2()
                                 .child(
-                                    view()
-                                        .gap_1()
-                                        .child(
-                                            text(password)
-                                                .test_id(static_id(format!("old-password-{n}")))
-                                                .font_family("monospace")
-                                                .text_color(move || theme().foreground),
-                                        )
-                                        .child(muted(match replaced {
-                                            Some(d) => format!("Replaced {d}"),
-                                            None => "Replaced at an unknown time".into(),
-                                        })),
+                                    text(move || {
+                                        code.with(|c| match c {
+                                            Some((code, _)) if code.len() == 6 => {
+                                                format!("{} {}", &code[..3], &code[3..])
+                                            }
+                                            Some((code, _)) => code.clone(),
+                                            None => "unreadable".into(),
+                                        })
+                                    })
+                                    .test_id("detail-totp")
+                                    .font_family("monospace")
+                                    .text_lg()
+                                    .text_color(color::TEXT),
                                 )
-                                .child(small_button(
-                                    || "Copy".into(),
-                                    static_id(format!("copy-old-{n}")),
+                                .child(
+                                    view().px_2().rounded(px(10.0)).bg(color::FIELD).child(
+                                        text(move || {
+                                            code.with(|c| c.as_ref().map(|c| format!("{} s", c.1)))
+                                                .unwrap_or_default()
+                                        })
+                                        .test_id("totp-left")
+                                        .text_xs()
+                                        .text_color(color::MUTED),
+                                    ),
+                                ),
+                            look::action(
+                                Icon::Copy,
+                                "copy-totp",
+                                on_id(|i| {
+                                    state::copy(Field::Totp, i);
+                                }),
+                            ),
+                        )
+                    })
+                };
+                let main_card = when(
+                    move || {
+                        selected.with(|e| {
+                            e.as_ref().is_some_and(|e| {
+                                e.username.is_some()
+                                    || (!locked.get() && (e.has_password || e.has_totp))
+                            })
+                        })
+                    },
+                    move || {
+                        look::card()
+                            .child(username())
+                            .child(password())
+                            .child(totp())
+                    },
+                );
+
+                let website = when(has(|e| e.host.is_some()), move || {
+                    look::card().child(look::field_row(
+                        "website",
+                        text(text_of(|e| e.host.clone()))
+                            .text_color(color::TEXT)
+                            .truncate(),
+                        look::action(Icon::Open, "open-website", move || {
+                            if let Some(url) = id().and_then(|i| provider::website(&i)) {
+                                spawn(async move {
+                                    let _ = open_url(url).await;
+                                });
+                            }
+                        }),
+                    ))
+                });
+
+                let history_card = when(secret(|e| e.history_count > 0), move || {
+                    look::card()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .py_2()
+                                .child(look::icon(Icon::Clock, 16.0, || color::MUTED))
+                                .child(view().flex_1().child(muted_line(move || {
+                                    selected.with(|e| {
+                                        format!(
+                                            "Password history ({})",
+                                            e.as_ref().map_or(0, |e| e.history_count)
+                                        )
+                                    })
+                                })))
+                                .child(look::chip(
                                     move || {
-                                        if let Some(i) = id() {
-                                            state::copy_old_password(&i, n);
+                                        if history.with(Option::is_some) {
+                                            "Hide".into()
+                                        } else {
+                                            "Show".into()
                                         }
                                     },
+                                    "show-history",
+                                    toggle_history,
                                 )),
-                        );
-                    }
-                    col.into_element()
-                }))
-        }))
-        .child(when(secret(|e| e.has_totp), move || {
-            detail_row(
-                "Verification code (TOTP)",
-                text(move || {
-                    code.with(|c| match c {
-                        Some((code, left)) => format!("{code}  ·  {left} s"),
-                        None => "unreadable".into(),
-                    })
-                })
-                .test_id("detail-totp")
-                .font_family("monospace")
-                .text_color(move || theme().foreground),
-                small_button(
-                    || "Copy".into(),
-                    "copy-totp",
-                    on_id(|i| {
-                        state::copy(Field::Totp, i);
-                    }),
-                ),
-            )
-        }))
-        .child(when(has(|e| e.host.is_some()), move || {
-            detail_row(
-                "Website",
-                text(text_of(|e| e.host.clone())).text_color(move || theme().foreground),
-                view(),
-            )
-        }))
-        .child(when(secret(|e| e.has_notes), move || {
-            view()
-                .gap_1()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(view().flex_1().child(muted("Notes")))
-                        .child(small_button(
+                        )
+                        .child(dynamic(move || {
+                            let mut col = view();
+                            for (n, (password, replaced)) in
+                                history.get().unwrap_or_default().into_iter().enumerate()
+                            {
+                                col = col.child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .py_2()
+                                        .border_t_1()
+                                        .border_color(color::BORDER)
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .gap_1()
+                                                .child(
+                                                    text(password)
+                                                        .test_id(static_id(format!(
+                                                            "old-password-{n}"
+                                                        )))
+                                                        .font_family("monospace")
+                                                        .text_color(color::TEXT),
+                                                )
+                                                .child(
+                                                    text(match replaced {
+                                                        Some(d) => format!("Replaced {d}"),
+                                                        None => {
+                                                            "Replaced at an unknown time".into()
+                                                        }
+                                                    })
+                                                    .text_xs()
+                                                    .text_color(color::FAINT),
+                                                ),
+                                        )
+                                        .child(look::action(
+                                            Icon::Copy,
+                                            static_id(format!("copy-old-{n}")),
+                                            move || {
+                                                if let Some(i) = id() {
+                                                    state::copy_old_password(&i, n);
+                                                }
+                                            },
+                                        )),
+                                );
+                            }
+                            col.into_element()
+                        }))
+                });
+
+                let notes_card = when(secret(|e| e.has_notes), move || {
+                    look::card()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .py_2()
+                                .child(
+                                    view().flex_1().child(
+                                        text("notes")
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(color::ACCENT),
+                                    ),
+                                )
+                                .child(look::chip(
+                                    move || {
+                                        if notes.with(Option::is_some) {
+                                            "Hide".into()
+                                        } else {
+                                            "Show".into()
+                                        }
+                                    },
+                                    "show-notes",
+                                    toggle_notes,
+                                )),
+                        )
+                        .child(when(
+                            move || notes.with(Option::is_some),
                             move || {
-                                if notes.with(Option::is_some) {
-                                    "Hide".into()
-                                } else {
-                                    "Show".into()
-                                }
+                                view().pb_3().child(
+                                    text(move || notes.with(|n| n.clone().unwrap_or_default()))
+                                        .test_id("detail-notes")
+                                        .text_color(color::TEXT),
+                                )
                             },
-                            "show-notes",
-                            toggle_notes,
-                        )),
+                        ))
+                });
+
+                scroll().flex_1().child(
+                    view()
+                        .px_6()
+                        .py_5()
+                        .gap_4()
+                        .child(header)
+                        .child(main_card)
+                        .child(when(move || locked.get(), reprompt_box))
+                        .child(website)
+                        .child(notes_card)
+                        .child(history_card),
                 )
-                .child(when(
-                    move || notes.with(Option::is_some),
-                    move || {
-                        text(move || notes.with(|n| n.clone().unwrap_or_default()))
-                            .test_id("detail-notes")
-                            .text_color(move || theme().foreground)
-                    },
-                ))
-        }))
-        .child(muted(
-            "Enter copies the password · ⌘U the username · ⌘T the code · ⌘N new item · ⌘R syncs · ⌘L locks",
+            },
         ))
 }

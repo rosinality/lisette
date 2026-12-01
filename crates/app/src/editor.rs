@@ -3,7 +3,9 @@
 //! favorite. Save sends the whole item; Cancel drops the draft.
 
 use lisette_client::{edit::Draft, items::Kind};
-use nsh_base::{input, theme};
+use nsh_base::{button, input};
+
+use crate::look::color;
 use nsh_core::prelude::*;
 use zeroize::Zeroizing;
 
@@ -24,13 +26,13 @@ fn field(test: &'static str, placeholder: &str) -> nsh_core::element::Input {
         .px_3()
         .py_2()
         .border_1()
-        .border_color(move || theme().input)
-        .rounded(move || theme().radius)
-        .text_color(move || theme().foreground)
+        .border_color(color::BORDER)
+        .rounded(px(7.0))
+        .text_color(color::TEXT)
 }
 
 fn label(text_: &'static str) -> impl IntoElement {
-    text(text_).text_color(move || theme().muted_foreground)
+    text(text_).text_color(color::MUTED)
 }
 
 fn is_login() -> bool {
@@ -39,106 +41,111 @@ fn is_login() -> bool {
 
 pub(crate) fn editor_pane() -> impl IntoElement {
     let saving = move || editor().with(|e| e.saving);
-    scroll()
-        .flex_1()
-        .border_l_1()
-        .border_color(move || theme().input)
-        .child(
-            view()
-                .p_4()
-                .gap_3()
-                .child(
-                    text(move || {
-                        editor().with(|e| match (e.new, e.draft.kind) {
-                            (true, Some(Kind::Note)) => "New secure note",
-                            (true, _) => "New login",
-                            (false, _) => "Edit item",
+    scroll().flex_1().bg(color::DETAIL).child(
+        view()
+            .px_6()
+            .py_5()
+            .gap_3()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .pb_1()
+                    .child(
+                        text(move || {
+                            editor().with(|e| match (e.new, e.draft.kind) {
+                                (true, Some(Kind::Note)) => "New secure note",
+                                (true, _) => "New login",
+                                (false, _) => "Edit item",
+                            })
                         })
-                    })
-                    .text_color(move || theme().foreground)
-                    .text_lg(),
-                )
-                .child(when(
-                    move || editor().with(|e| e.new),
-                    || {
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .child(choice(
-                                || "Login".into(),
-                                "edit-kind-login",
-                                is_login,
-                                || set(|d| d.kind = Some(Kind::Login)),
-                            ))
-                            .child(choice(
-                                || "Secure note".into(),
-                                "edit-kind-note",
-                                move || !is_login(),
-                                || set(|d| d.kind = Some(Kind::Note)),
-                            ))
-                    },
-                ))
-                .child(label("Name"))
-                .child(
-                    field("edit-name", "Name")
-                        .auto_focus(true)
-                        .value(move || editor().with(|e| e.draft.name.to_string()))
-                        .on_change(|t: &str| set(|d| d.name = Zeroizing::new(t.to_owned()))),
-                )
-                .child(when(is_login, login_fields))
-                .child(label("Notes"))
-                .child(
-                    field("edit-notes", "Notes")
-                        .multiline(true)
-                        .h(px(90.0))
-                        .value(move || editor().with(|e| e.draft.notes.to_string()))
-                        .on_change(|t: &str| set(|d| d.notes = Zeroizing::new(t.to_owned()))),
-                )
-                .child(folder_choice())
-                .child(choice(
-                    move || {
-                        if editor().with(|e| e.draft.favorite) {
-                            "★ Favorite".into()
-                        } else {
-                            "☆ Favorite".into()
-                        }
-                    },
-                    "edit-favorite",
-                    move || editor().with(|e| e.draft.favorite),
-                    || set(|d| d.favorite = !d.favorite),
-                ))
-                .child(when(
-                    move || editor().with(|e| e.error.is_some()),
-                    || {
-                        text(move || editor().with(|e| e.error.clone().unwrap_or_default()))
-                            .test_id("edit-error")
-                            .text_color(move || theme().destructive)
-                    },
-                ))
-                .child(
+                        .flex_1()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color::TEXT),
+                    )
+                    .child(choice(
+                        || "Cancel".into(),
+                        "edit-cancel",
+                        || false,
+                        state::cancel_edit,
+                    ))
+                    .child(
+                        button()
+                            .on_press(state::save_edit)
+                            .test_id("edit-save")
+                            .px_3()
+                            .py_1()
+                            .rounded(px(7.0))
+                            .bg(color::ACCENT)
+                            .active(|s| s.opacity(0.75))
+                            .child(
+                                text(move || if saving() { "Saving…" } else { "Save" })
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(color::ON_ACCENT),
+                            ),
+                    ),
+            )
+            .child(when(
+                move || editor().with(|e| e.new),
+                || {
                     view()
                         .flex_row()
                         .gap_2()
                         .child(choice(
-                            move || {
-                                if saving() {
-                                    "Saving…".into()
-                                } else {
-                                    "Save".into()
-                                }
-                            },
-                            "edit-save",
-                            || false,
-                            state::save_edit,
+                            || "Login".into(),
+                            "edit-kind-login",
+                            is_login,
+                            || set(|d| d.kind = Some(Kind::Login)),
                         ))
                         .child(choice(
-                            || "Cancel".into(),
-                            "edit-cancel",
-                            || false,
-                            state::cancel_edit,
-                        )),
-                ),
-        )
+                            || "Secure note".into(),
+                            "edit-kind-note",
+                            move || !is_login(),
+                            || set(|d| d.kind = Some(Kind::Note)),
+                        ))
+                },
+            ))
+            .child(label("Name"))
+            .child(
+                field("edit-name", "Name")
+                    .auto_focus(true)
+                    .value(move || editor().with(|e| e.draft.name.to_string()))
+                    .on_change(|t: &str| set(|d| d.name = Zeroizing::new(t.to_owned()))),
+            )
+            .child(when(is_login, login_fields))
+            .child(label("Notes"))
+            .child(
+                field("edit-notes", "Notes")
+                    .multiline(true)
+                    .h(px(90.0))
+                    .value(move || editor().with(|e| e.draft.notes.to_string()))
+                    .on_change(|t: &str| set(|d| d.notes = Zeroizing::new(t.to_owned()))),
+            )
+            .child(folder_choice())
+            .child(choice(
+                move || {
+                    if editor().with(|e| e.draft.favorite) {
+                        "★ Favorite".into()
+                    } else {
+                        "☆ Favorite".into()
+                    }
+                },
+                "edit-favorite",
+                move || editor().with(|e| e.draft.favorite),
+                || set(|d| d.favorite = !d.favorite),
+            ))
+            .child(when(
+                move || editor().with(|e| e.error.is_some()),
+                || {
+                    text(move || editor().with(|e| e.error.clone().unwrap_or_default()))
+                        .test_id("edit-error")
+                        .text_color(color::DANGER)
+                },
+            )),
+    )
 }
 
 fn login_fields() -> impl IntoElement {
@@ -196,8 +203,8 @@ fn login_fields() -> impl IntoElement {
                 view()
                     .p_3()
                     .border_1()
-                    .border_color(move || theme().input)
-                    .rounded(move || theme().radius)
+                    .border_color(color::BORDER)
+                    .rounded(px(7.0))
                     .child(panel(choice(
                         || "Use".into(),
                         "gen-use",

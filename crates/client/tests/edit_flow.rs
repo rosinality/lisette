@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use lisette_client::{
-    edit::{Draft, merge_saved},
+    edit::{CARD, CustomField, Draft, FieldKind, IDENTITY, merge_saved},
     items::Kind,
     session::Offline,
     vault::{self, Report},
@@ -281,9 +281,28 @@ fn items_that_cannot_be_carried_whole_are_refused() {
     let cases: Vec<(&str, Change)> = vec![
         ("not change", Box::new(|i| i["edit"] = json!(false))),
         ("hidden", Box::new(|i| i["viewPassword"] = json!(false))),
+        ("this kind of item", Box::new(|i| i["type"] = json!(9))),
         (
-            "logins and secure notes",
-            Box::new(|i| i["type"] = json!(3)),
+            "This card has a field lisette does not know (\"pin\")",
+            Box::new(|i| {
+                i["type"] = json!(3);
+                i["card"] = json!({ "number": null, "pin": "x" });
+            }),
+        ),
+        (
+            "This SSH key has a field lisette does not know (\"comment\")",
+            Box::new(|i| {
+                i["type"] = json!(5);
+                i["sshKey"] = json!({ "comment": "x" });
+            }),
+        ),
+        (
+            "custom field of this item has a part",
+            Box::new(|i| i["fields"][0]["vaultId"] = json!(1)),
+        ),
+        (
+            "kind of custom field",
+            Box::new(|i| i["fields"][0]["type"] = json!(4)),
         ),
         ("newer format", Box::new(|i| i["partialData"] = json!("{}"))),
         (
@@ -470,4 +489,188 @@ fn moved_and_favorited_items_stay_so_in_the_sealed_copy() {
     let none = vec![("nope".to_owned(), vec![("favorite", json!(false))])];
     let (vault, _) = offline.with_fields(&again, &none).unwrap();
     assert!(vault.entries()[0].favorite);
+}
+
+impl World {
+    /// `full_item` made another kind: a card, an identity or an SSH key,
+    /// with all four kinds of custom field.
+    fn kind_item(&self, kind: u64) -> Value {
+        let mut item = self.full_item(1);
+        let o = item.as_object_mut().unwrap();
+        o.remove("login");
+        o.insert("type".into(), json!(kind));
+        o.insert(
+            "fields".into(),
+            json!([
+                { "type": 0, "name": self.enc("Account"), "value": self.enc("12-34"), "linkedId": null },
+                { "type": 1, "name": self.enc("PIN"), "value": self.enc("1234"), "linkedId": null },
+                { "type": 2, "name": self.enc("Business"), "value": self.enc("true"), "linkedId": null },
+                { "type": 3, "name": self.enc("Holder"), "value": null, "linkedId": 300 },
+            ]),
+        );
+        match kind {
+            3 => {
+                o.insert(
+                    "card".into(),
+                    json!({ "cardholderName": self.enc("Ada Lovelace"), "brand": self.enc("Visa"),
+                            "number": self.enc("4111111111111111"), "expMonth": self.enc("3"),
+                            "expYear": self.enc("2029"), "code": self.enc("123") }),
+                );
+            }
+            4 => {
+                o.insert(
+                    "identity".into(),
+                    json!({ "title": self.enc("Dr"), "firstName": self.enc("Ada"), "middleName": null,
+                            "lastName": self.enc("Lovelace"), "email": self.enc("ada@example.com"),
+                            "ssn": self.enc("078-05-1120") }),
+                );
+            }
+            _ => {
+                o.insert(
+                    "sshKey".into(),
+                    json!({ "privateKey": self.enc("-----BEGIN-----"), "publicKey": self.enc("ssh-ed25519 AAAA"),
+                            "keyFingerprint": self.enc("SHA256:x") }),
+                );
+            }
+        }
+        item
+    }
+}
+
+#[test]
+fn cards_identities_and_ssh_keys_carry_everything_unchanged() {
+    let w = World::new();
+    for (kind, object) in [(3, "card"), (4, "identity"), (5, "sshKey")] {
+        let item = w.kind_item(kind);
+        let vault = w.offline(vec![item.clone()]).unlock(&password()).unwrap();
+        let (original, draft) = vault.begin_edit("full").unwrap();
+        assert_eq!(draft.fields.len(), 4, "{object}");
+        let req = vault.edit_request(&original, &draft).unwrap();
+        for k in [
+            "type",
+            "key",
+            "name",
+            "notes",
+            "fields",
+            "passwordHistory",
+            object,
+        ] {
+            assert_eq!(req[k], item[k], "{object}: {k}");
+        }
+        assert!(req.get("data").is_none() && req.get("login").is_none());
+    }
+    // A card's draft holds its fields decrypted, in the editor's order.
+    let vault = w.offline(vec![w.kind_item(3)]).unlock(&password()).unwrap();
+    let (_, draft) = vault.begin_edit("full").unwrap();
+    assert_eq!(draft.part("number"), "4111111111111111");
+    assert_eq!(draft.part("expMonth"), "3");
+    assert_eq!(draft.fields[3].kind, FieldKind::Linked);
+    assert_eq!(draft.fields[2].value.as_str(), "true");
+}
+
+#[test]
+fn a_card_change_touches_only_what_changed() {
+    let w = World::new();
+    let item = w.kind_item(3);
+    let vault = w.offline(vec![item.clone()]).unlock(&password()).unwrap();
+    let (original, mut draft) = vault.begin_edit("full").unwrap();
+    let at = |k: &str| CARD.iter().position(|p| p.key == k).unwrap();
+    draft.parts[at("code")] = Zeroizing::new("999".into());
+    draft.parts[at("expMonth")] = Zeroizing::new("07".into());
+    draft.parts[at("expYear")] = Zeroizing::new("31".into());
+    // The hidden PIN changed; Account removed; a new text field added.
+    draft.fields[1].value = Zeroizing::new("5678".into());
+    draft.fields.remove(0);
+    let mut added = CustomField::new(FieldKind::Text);
+    added.name = Zeroizing::new("Branch".into());
+    added.value = Zeroizing::new("Soho".into());
+    draft.fields.push(added);
+    let req = vault.edit_request(&original, &draft).unwrap();
+
+    let card = &req["card"];
+    for k in ["cardholderName", "brand", "number"] {
+        assert_eq!(card[k], item["card"][k], "{k} kept its ciphertext");
+    }
+    assert_eq!(w.dec(&card["code"]), "999");
+    assert_eq!(
+        w.dec(&card["expMonth"]),
+        "7",
+        "a month as Bitwarden keeps it"
+    );
+    assert_eq!(w.dec(&card["expYear"]), "2031");
+
+    let fields = req["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 4);
+    // PIN (changed), Business and Holder (carried whole), Branch (new).
+    assert_eq!(fields[0]["name"], item["fields"][1]["name"]);
+    assert_eq!(w.dec(&fields[0]["value"]), "5678");
+    assert_eq!(fields[1], item["fields"][2]);
+    assert_eq!(fields[2], item["fields"][3]);
+    assert_eq!(fields[3]["type"], 0);
+    assert_eq!(w.dec(&fields[3]["name"]), "Branch");
+    assert_eq!(w.dec(&fields[3]["value"]), "Soho");
+    // The PIN's old value went into the history, before what was there.
+    let history = req["passwordHistory"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(w.dec(&history[0]["password"]), "PIN: 1234");
+    assert_eq!(history[1], item["passwordHistory"][0]);
+
+    // A month that is no month is refused.
+    draft.parts[at("expMonth")] = Zeroizing::new("13".into());
+    let err = vault.edit_request(&original, &draft).unwrap_err();
+    assert!(err.contains("1 to 12"), "{err}");
+}
+
+#[test]
+fn cards_and_identities_are_made_ssh_keys_are_not() {
+    let w = World::new();
+    let vault = w.offline(vec![]).unlock(&password()).unwrap();
+    let user = |v: &Value| {
+        v.as_str()
+            .unwrap()
+            .parse::<EncString>()
+            .unwrap()
+            .decrypt_to_string(&w.user)
+            .unwrap()
+            .to_string()
+    };
+    let mut card = Draft::new(Kind::Card);
+    card.name = Zeroizing::new("Travel card".into());
+    let at = |k: &str| CARD.iter().position(|p| p.key == k).unwrap();
+    card.parts[at("number")] = Zeroizing::new("5555 5555 5555 4444".into());
+    card.parts[at("expMonth")] = Zeroizing::new("12".into());
+    card.parts[at("expYear")] = Zeroizing::new("2030".into());
+    let mut pin = CustomField::new(FieldKind::Hidden);
+    pin.name = Zeroizing::new("PIN".into());
+    pin.value = Zeroizing::new("0000".into());
+    card.fields.push(pin);
+    let req = vault.create_request(&card).unwrap();
+    assert_eq!(req["type"], 3);
+    assert_eq!(user(&req["card"]["number"]), "5555 5555 5555 4444");
+    assert_eq!(
+        user(&req["card"]["brand"]),
+        "Mastercard",
+        "guessed from the number"
+    );
+    assert_eq!(req["card"]["code"], Value::Null);
+    assert_eq!(req["fields"][0]["type"], 1);
+    assert_eq!(user(&req["fields"][0]["value"]), "0000");
+    // All six card fields, no more.
+    assert_eq!(req["card"].as_object().unwrap().len(), 6);
+
+    let mut me = Draft::new(Kind::Identity);
+    me.name = Zeroizing::new("Me".into());
+    let at = |k: &str| IDENTITY.iter().position(|p| p.key == k).unwrap();
+    me.parts[at("firstName")] = Zeroizing::new("Ada".into());
+    me.parts[at("passportNumber")] = Zeroizing::new("P1".into());
+    let req = vault.create_request(&me).unwrap();
+    assert_eq!(req["type"], 4);
+    assert_eq!(req["identity"].as_object().unwrap().len(), 18);
+    assert_eq!(user(&req["identity"]["firstName"]), "Ada");
+    assert_eq!(user(&req["identity"]["passportNumber"]), "P1");
+    assert!(req.get("fields").is_none());
+
+    let mut key = Draft::new(Kind::SshKey);
+    key.name = Zeroizing::new("k".into());
+    assert!(vault.create_request(&key).is_err());
 }

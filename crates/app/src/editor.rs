@@ -1,8 +1,12 @@
-//! The item editor, in place of the details pane: name, username,
-//! password (with the generator), websites, TOTP secret, notes, folder and
+//! The item editor, in place of the details pane: name; a login's
+//! username, password (with the generator), websites and TOTP secret; a
+//! card's or an identity's fields; custom fields; notes, folder and
 //! favorite. Save sends the whole item; Cancel drops the draft.
 
-use lisette_client::{edit::Draft, items::Kind};
+use lisette_client::{
+    edit::{CustomField, Draft, FieldKind, parts},
+    items::Kind,
+};
 use nsh_base::{button, input};
 
 use crate::look::color;
@@ -39,6 +43,15 @@ fn is_login() -> bool {
     editor().with(|e| e.draft.kind == Some(Kind::Login))
 }
 
+fn kind_choice(label: &'static str, test: &'static str, kind: Kind) -> impl IntoElement {
+    choice(
+        move || label.into(),
+        test,
+        move || editor().with(|e| e.draft.kind == Some(kind)),
+        move || set(|d| d.set_kind(kind)),
+    )
+}
+
 pub(crate) fn editor_pane() -> impl IntoElement {
     let saving = move || editor().with(|e| e.saving);
     scroll().flex_1().bg(color::DETAIL).child(
@@ -56,6 +69,8 @@ pub(crate) fn editor_pane() -> impl IntoElement {
                         text(move || {
                             editor().with(|e| match (e.new, e.draft.kind) {
                                 (true, Some(Kind::Note)) => "New secure note",
+                                (true, Some(Kind::Card)) => "New card",
+                                (true, Some(Kind::Identity)) => "New identity",
                                 (true, _) => "New login",
                                 (false, _) => "Edit item",
                             })
@@ -93,19 +108,12 @@ pub(crate) fn editor_pane() -> impl IntoElement {
                 || {
                     view()
                         .flex_row()
+                        .flex_wrap()
                         .gap_2()
-                        .child(choice(
-                            || "Login".into(),
-                            "edit-kind-login",
-                            is_login,
-                            || set(|d| d.kind = Some(Kind::Login)),
-                        ))
-                        .child(choice(
-                            || "Secure note".into(),
-                            "edit-kind-note",
-                            move || !is_login(),
-                            || set(|d| d.kind = Some(Kind::Note)),
-                        ))
+                        .child(kind_choice("Login", "edit-kind-login", Kind::Login))
+                        .child(kind_choice("Secure note", "edit-kind-note", Kind::Note))
+                        .child(kind_choice("Card", "edit-kind-card", Kind::Card))
+                        .child(kind_choice("Identity", "edit-kind-identity", Kind::Identity))
                 },
             ))
             .child(label("Name"))
@@ -116,6 +124,17 @@ pub(crate) fn editor_pane() -> impl IntoElement {
                     .on_change(|t: &str| set(|d| d.name = Zeroizing::new(t.to_owned()))),
             )
             .child(when(is_login, login_fields))
+            .child(part_fields())
+            .child(when(
+                || editor().with(|e| e.draft.kind == Some(Kind::SshKey)),
+                || {
+                    text("lisette keeps this SSH key as it is: its name, notes, folder and custom fields change here, the key itself in Bitwarden.")
+                        .test_id("edit-ssh-note")
+                        .text_sm()
+                        .text_color(color::MUTED)
+                },
+            ))
+            .child(custom_fields())
             .child(label("Notes"))
             .child(
                 field("edit-notes", "Notes")
@@ -321,4 +340,211 @@ fn folder_row() -> impl IntoElement {
         ));
     }
     row
+}
+
+/// A card's or an identity's fields, one input each, secret ones masked
+/// until shown. Rebuilt only when the kind changes, so typing keeps the
+/// focus.
+fn part_fields() -> impl IntoElement {
+    let kind = computed(move || editor().with(|e| e.draft.kind));
+    dynamic(move || {
+        let Some((_, specs)) = kind.get().and_then(parts) else {
+            return view().into_element();
+        };
+        let shown = move || editor().with(|e| e.show_password);
+        let mut col = view().gap_3();
+        let mut any_secret = false;
+        for (i, p) in specs.iter().enumerate() {
+            let secret = p.secret;
+            any_secret |= secret;
+            col = col.child(label(p.label)).child(
+                field(static_id(format!("edit-part-{}", p.key)), p.label)
+                    .masked(move || secret && !shown())
+                    .value(move || {
+                        editor().with(|e| {
+                            e.draft
+                                .parts
+                                .get(i)
+                                .map(|v| v.to_string())
+                                .unwrap_or_default()
+                        })
+                    })
+                    .on_change(move |t: &str| {
+                        set(|d| {
+                            if let Some(v) = d.parts.get_mut(i) {
+                                *v = Zeroizing::new(t.to_owned());
+                            }
+                        })
+                    }),
+            );
+        }
+        if any_secret {
+            col = col.child(view().flex_row().child(choice(
+                move || {
+                    if shown() {
+                        "Hide hidden values".into()
+                    } else {
+                        "Show hidden values".into()
+                    }
+                },
+                "edit-show-parts",
+                || false,
+                || editor().update(|e| e.show_password = !e.show_password),
+            )));
+        }
+        col.into_element()
+    })
+}
+
+/// The custom fields: a name and a value each (a yes/no field a switch, a
+/// linked one shown, not changed), and buttons to add more. Rebuilt only
+/// when the number of fields changes.
+fn custom_fields() -> impl IntoElement {
+    let count = computed(move || editor().with(|e| e.draft.fields.len()));
+    let kind_of = move |i: usize| {
+        editor().with_untracked(|e| e.draft.fields.get(i).map(|f| f.kind).unwrap_or_default())
+    };
+    let rows = dynamic(move || {
+        let n = count.get();
+        let mut col = view().gap_2();
+        for i in 0..n {
+            let kind = kind_of(i);
+            let name = field(static_id(format!("edit-field-name-{i}")), "Field name")
+                .w(px(150.0))
+                .value(move || {
+                    editor().with(|e| {
+                        e.draft
+                            .fields
+                            .get(i)
+                            .map(|f| f.name.to_string())
+                            .unwrap_or_default()
+                    })
+                })
+                .on_change(move |t: &str| {
+                    set(|d| {
+                        if let Some(f) = d.fields.get_mut(i) {
+                            f.name = Zeroizing::new(t.to_owned());
+                        }
+                    })
+                });
+            let value: AnyElement = match kind {
+                FieldKind::Linked => text("Linked to another field")
+                    .flex_1()
+                    .text_color(color::MUTED)
+                    .into_element(),
+                FieldKind::Boolean => {
+                    let on = move || {
+                        editor().with(|e| {
+                            e.draft
+                                .fields
+                                .get(i)
+                                .is_some_and(|f| f.value.as_str() == "true")
+                        })
+                    };
+                    view()
+                        .flex_1()
+                        .flex_row()
+                        .child(choice(
+                            move || if on() { "Yes".into() } else { "No".into() },
+                            static_id(format!("edit-field-toggle-{i}")),
+                            on,
+                            move || {
+                                set(|d| {
+                                    if let Some(f) = d.fields.get_mut(i) {
+                                        let now = if f.value.as_str() == "true" {
+                                            "false"
+                                        } else {
+                                            "true"
+                                        };
+                                        f.value = Zeroizing::new(now.into());
+                                    }
+                                })
+                            },
+                        ))
+                        .into_element()
+                }
+                FieldKind::Text | FieldKind::Hidden => {
+                    let hidden = kind == FieldKind::Hidden;
+                    let input = field(static_id(format!("edit-field-value-{i}")), "Value")
+                        .flex_1()
+                        .masked(move || hidden && !editor().with(|e| e.show_password))
+                        .value(move || {
+                            editor().with(|e| {
+                                e.draft
+                                    .fields
+                                    .get(i)
+                                    .map(|f| f.value.to_string())
+                                    .unwrap_or_default()
+                            })
+                        })
+                        .on_change(move |t: &str| {
+                            set(|d| {
+                                if let Some(f) = d.fields.get_mut(i) {
+                                    f.value = Zeroizing::new(t.to_owned());
+                                }
+                            })
+                        });
+                    if hidden {
+                        input.font_family("monospace").into_element()
+                    } else {
+                        input.into_element()
+                    }
+                }
+            };
+            col = col.child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(name)
+                    .child(value)
+                    .child(choice(
+                        || "Remove".into(),
+                        static_id(format!("edit-remove-field-{i}")),
+                        || false,
+                        move || {
+                            set(|d| {
+                                if i < d.fields.len() {
+                                    d.fields.remove(i);
+                                }
+                            })
+                        },
+                    )),
+            );
+        }
+        col.into_element()
+    });
+    let add = |label_: &'static str, test: &'static str, kind: FieldKind| {
+        choice(
+            move || label_.into(),
+            test,
+            || false,
+            move || set(|d| d.fields.push(CustomField::new(kind))),
+        )
+    };
+    view()
+        .gap_2()
+        .child(label("Custom fields"))
+        .child(rows)
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .child(add(
+                    "Add text field",
+                    "edit-add-field-text",
+                    FieldKind::Text,
+                ))
+                .child(add(
+                    "Add hidden field",
+                    "edit-add-field-hidden",
+                    FieldKind::Hidden,
+                ))
+                .child(add(
+                    "Add yes/no field",
+                    "edit-add-field-boolean",
+                    FieldKind::Boolean,
+                )),
+        )
 }

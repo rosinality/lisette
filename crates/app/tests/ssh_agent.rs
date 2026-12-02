@@ -249,7 +249,7 @@ fn the_agent_lists_asks_signs_and_forgets() {
     let h = sign_later(&sock, &blob("ed25519"), b"data");
     pump(&mut app, "asked", asked);
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     assert_eq!(finished(&mut app, h), [protocol::FAILURE]);
     assert!(!asked(&mut app));
     assert!(list(&sock).is_empty());
@@ -287,7 +287,7 @@ fn the_agent_lists_asks_signs_and_forgets() {
     assert!(!asked(&mut app), "remembered");
     // Forgotten at the lock.
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "text:3 of 3 items · synced just now");

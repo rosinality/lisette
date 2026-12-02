@@ -36,7 +36,7 @@ fn serve(path: &Path) {
         .map(|k| {
             (
                 public_blob(&fixture(&format!("{k}.pub"))).unwrap(),
-                format!("lisette {k}"),
+                format!("Lisette {k}"),
                 fixture(k),
             )
         })
@@ -101,7 +101,7 @@ fn openssh_lists_and_signs_through_the_agent() {
         let public = fixture(&format!("{k}.pub"));
         let mut parts = public.split_whitespace();
         let want = format!(
-            "{} {} lisette {k}",
+            "{} {} Lisette {k}",
             parts.next().unwrap(),
             parts.next().unwrap()
         );
@@ -109,7 +109,7 @@ fn openssh_lists_and_signs_through_the_agent() {
     }
 
     let message = dir.join("message");
-    std::fs::write(&message, b"signed through lisette's agent\n").unwrap();
+    std::fs::write(&message, b"signed through Lisette's agent\n").unwrap();
     for k in KEYS {
         let public = dir.join(format!("{k}.pub"));
         std::fs::write(&public, fixture(&format!("{k}.pub"))).unwrap();

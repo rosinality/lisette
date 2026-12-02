@@ -98,7 +98,7 @@ fn unlock_syncs_in_the_background_and_keeps_the_view() {
 
     // Lock and unlock: the sync starts, and is held at the server.
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "text:syncing…");
@@ -160,7 +160,7 @@ fn unlock_syncs_in_the_background_and_keeps_the_view() {
 
     // Signing out deletes the saved session too.
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.press("role:button[Sign out]").unwrap();
     wait(&mut app, "text:Sign in to Bitwarden");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

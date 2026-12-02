@@ -205,7 +205,7 @@ fn rows_actions_copies_and_unlock() {
 
     // Locked without Touch ID: the Unlock row opens quick access.
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     assert_eq!(ask(&mut app, |h| h.status()), Status::Locked);
     let rows = ask(&mut app, |h| h.search("mail"));
     assert_eq!(rows.len(), 1);
@@ -213,7 +213,7 @@ fn rows_actions_copies_and_unlock() {
         (rows[0].id.as_str(), ids(&rows[0])),
         ("unlock", vec!["unlock"])
     );
-    assert_eq!(rows[0].subtitle, "In lisette's quick access");
+    assert_eq!(rows[0].subtitle, "In Lisette's quick access");
     assert!(ask(&mut app, |h| h.run("mail", "password")).is_err());
     assert_eq!(ask(&mut app, |h| h.run("unlock", "unlock")), Ok(Then::Hide));
     wait(&mut app, "id:quick-password");
@@ -234,7 +234,7 @@ fn rows_actions_copies_and_unlock() {
     app.press("id:touch-id-toggle").unwrap();
     wait(&mut app, "text:Touch ID unlock is on.");
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     let rows = ask(&mut app, |h| h.search(""));
     assert_eq!(rows[0].subtitle, "With Touch ID");
     let prompts = bio.fake_state().unwrap().prompts;

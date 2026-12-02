@@ -109,7 +109,7 @@ fn a_sync_finishing_after_sign_out_saves_nothing() {
     configure(cfg);
 
     let mut app = Headless::start(EngineConfig::new(Root::of::<App>())).unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "text:syncing…");
@@ -121,7 +121,7 @@ fn a_sync_finishing_after_sign_out_saves_nothing() {
     }
 
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.press("role:button[Sign out]").unwrap();
     wait(&mut app, "text:Sign in to Bitwarden");
     let deadline = Instant::now() + Duration::from_secs(5);

@@ -6,6 +6,7 @@
 
 mod agent;
 pub mod biometrics;
+#[cfg(feature = "charlotte")]
 pub mod charlotte;
 pub mod clipboard;
 mod dnd;
@@ -61,8 +62,11 @@ pub fn App() -> impl IntoElement {
     let page = computed(move || ui().with(|u| u.page));
     effect(move || state::follow_quick(page.get()));
     // Charlotte hears every lock, unlock and sign-out.
-    effect(move || charlotte::page_changed(page.get()));
-    charlotte::mount();
+    #[cfg(feature = "charlotte")]
+    {
+        effect(move || charlotte::page_changed(page.get()));
+        charlotte::mount();
+    }
     agent::mount();
     // Quick access from the menu bar's app menu (and from the host, for
     // tests and later the tray). It has no keyboard shortcut unless one is
@@ -71,7 +75,7 @@ pub fn App() -> impl IntoElement {
     on_host_event("lisette.generator", |_| state::open_generator());
     set_application_menu(vec![
         MenuItem::submenu(
-            "lisette",
+            "Lisette",
             [
                 MenuItem::role(MenuRole::About),
                 MenuItem::separator(),
@@ -81,7 +85,7 @@ pub fn App() -> impl IntoElement {
                 MenuItem::separator(),
                 MenuItem::new("Quick Access").on_select(state::open_quick),
                 MenuItem::new("Password Generator…").on_select(state::open_generator),
-                MenuItem::new("Open lisette").on_select(state::show_main),
+                MenuItem::new("Open Lisette").on_select(state::show_main),
                 MenuItem::separator(),
                 MenuItem::role(MenuRole::Hide),
                 MenuItem::role(MenuRole::HideOthers),
@@ -118,10 +122,10 @@ pub fn App() -> impl IntoElement {
     effect(move || {
         let open = page.get() == Page::Vault;
         set_tray(
-            tray().icon(TRAY_ICON).tooltip("lisette").menu([
+            tray().icon(TRAY_ICON).tooltip("Lisette").menu([
                 MenuItem::new("Quick Access").on_select(state::open_quick),
                 MenuItem::new("Password Generator…").on_select(state::open_generator),
-                MenuItem::new("Open lisette").on_select(state::show_main),
+                MenuItem::new("Open Lisette").on_select(state::show_main),
                 MenuItem::separator(),
                 MenuItem::new("Sync Now")
                     .disabled(!open)
@@ -129,7 +133,7 @@ pub fn App() -> impl IntoElement {
                 MenuItem::new("Lock").disabled(!open).on_select(state::lock),
                 MenuItem::separator(),
                 MenuItem::new("Settings…").on_select(state::open_settings),
-                MenuItem::role(MenuRole::Quit).label("Quit lisette"),
+                MenuItem::role(MenuRole::Quit).label("Quit Lisette"),
             ]),
         );
     });
@@ -157,7 +161,7 @@ fn main_window(page: Memo<Page>) -> impl IntoElement {
                 state::forget_master();
             }
         })
-        .title("lisette")
+        .title("Lisette")
         // The app draws the title bar: the sidebar runs up to the top, the
         // toolbar sits beside the window controls (as in Mail or 1Password).
         .attributes(|| {
@@ -314,7 +318,7 @@ fn sign_in_page() -> impl IntoElement {
             .child(
                 text(
                     "From the web vault: Settings → Security → Keys. bitwarden.com hides an \
-                     account's real settings from apps other than its website, so lisette asks \
+                     account's real settings from apps other than its website, so Lisette asks \
                      for them once.",
                 )
                 .text_xs()
@@ -373,7 +377,7 @@ fn locked_page() -> impl IntoElement {
     centered(
         view()
             .gap_3()
-            .child(title("lisette is locked"))
+            .child(title("Lisette is locked"))
             .child(
                 view().items_center().child(
                     text(move || {

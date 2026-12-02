@@ -393,7 +393,7 @@ fn items_move_to_folders_and_favorites_and_folders_reorder() {
 
     // The order outlasts a lock and a sync.
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "id:cat-folder-work");
@@ -419,7 +419,7 @@ fn items_move_to_folders_and_favorites_and_folders_reorder() {
         .unwrap();
     wait(&mut app, "id:drag-badge");
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     let _ = app.drop_held();
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();

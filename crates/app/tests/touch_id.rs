@@ -128,7 +128,7 @@ fn touch_id_unlock() {
     let mut app = Headless::start(engine).unwrap();
 
     // 1. Right after launch: master password first.
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     wait(
         &mut app,
         "text:Touch ID unlock works after the first unlock with the master password.",
@@ -141,7 +141,7 @@ fn touch_id_unlock() {
 
     // 2. Now Touch ID unlocks, with no master password.
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.press("role:button[Unlock with Touch ID]").unwrap();
     wait(&mut app, "text:1 of 1 items · synced just now");
     assert!(app.screen().shows("234234"));
@@ -155,7 +155,7 @@ fn touch_id_unlock() {
     });
     assert!(!config.touch_id("test", EMAIL));
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     assert!(!app.screen().shows("Unlock with Touch ID"));
 
     // 4. Turn it on again (asks Touch ID first; a cancel keeps it off).
@@ -177,7 +177,7 @@ fn touch_id_unlock() {
 
     // 5. Cancelling at the lock page keeps it locked, and on.
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     bio.fake_state().unwrap().approve = false;
     app.press("role:button[Unlock with Touch ID]").unwrap();
     wait(&mut app, "text:Touch ID cancelled.");
@@ -190,7 +190,7 @@ fn touch_id_unlock() {
         b.state = b"enrolled-2".to_vec();
     }
     app.press("role:button[Unlock with Touch ID]").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     wait(
         &mut app,
         "text:Touch ID unlock failed: the enrolled fingerprints changed since Touch ID unlock was turned on. Unlock with the master password and turn it on again",
@@ -206,7 +206,7 @@ fn touch_id_unlock() {
     app.press("id:touch-id-toggle").unwrap();
     wait(&mut app, "text:Touch ID unlock is on.");
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.press("role:button[Sign out]").unwrap();
     wait(&mut app, "text:Sign in to Bitwarden");
     wait_until(&mut app, "key kept after sign-out", || {

@@ -212,7 +212,7 @@ fn edit_save_conflict_new_item_and_lock() {
     app.press("id:edit-save").unwrap();
     wait(&mut app, "id:edit-error");
     assert!(app.screen().shows(
-        "Not saved: this item was changed elsewhere since you began editing. Your changes are still here; lisette syncs the new version. Cancel and edit again to start from it."
+        "Not saved: this item was changed elsewhere since you began editing. Your changes are still here; Lisette syncs the new version. Cancel and edit again to start from it."
     ));
     assert_eq!(input(&app, "edit-name"), "Mail (mine)");
     app.wait_until("synced after the refusal", Duration::from_secs(5), |s| {
@@ -284,7 +284,7 @@ fn edit_save_conflict_new_item_and_lock() {
     app.clear("id:edit-name").unwrap();
     app.type_text("id:edit-name", "Secret draft").unwrap();
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "text:4 of 4 items · synced just now");

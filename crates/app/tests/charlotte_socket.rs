@@ -157,7 +157,7 @@ fn socket_manifest_pushes_and_off() {
     app.press("id:touch-id-toggle").unwrap();
     wait(&mut app, "text:Touch ID unlock is on.");
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     pump_until(&mut app, "locked pushed", || {
         pushes.lock().unwrap().last() == Some(&Status::Locked)
     });
@@ -184,7 +184,7 @@ fn socket_manifest_pushes_and_off() {
     wait(&mut app, "id:charlotte-toggle");
     assert!(app.screen().shows("On: type “pw ” in Charlotte's panel."));
     app.press("id:charlotte-toggle").unwrap();
-    wait(&mut app, "text:Off. Charlotte no longer lists lisette.");
+    wait(&mut app, "text:Off. Charlotte no longer lists Lisette.");
     assert!(!socket.exists() && !manifest.exists());
     assert!(!config.charlotte());
     let c = client.clone();

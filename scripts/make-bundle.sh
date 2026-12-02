@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Build target/lisette.app with the icon baked in, signed with this Mac's
+# Build target/Lisette.app with the icon baked in, signed with this Mac's
 # Apple Development identity and the hardened runtime.
 #
 #   scripts/make-bundle.sh [--install]
 #
 # The icon files are prebuilt by scripts/make-icon.sh. `--install` replaces
-# /Applications/lisette.app and refreshes Launch Services and the Dock.
+# /Applications/Lisette.app (an older lowercase lisette.app too: the same
+# path on a case-insensitive volume) and refreshes Launch Services and the
+# Dock.
 # The app links only system libraries, so nothing else is bundled.
 #
 # The signature's team is what Charlotte checks (both ways) before it talks
-# to lisette, so an ad-hoc build cannot be reached from Charlotte. Set
+# to Lisette, so an ad-hoc build cannot be reached from Charlotte. Set
 # LISETTE_SIGN_IDENTITY to choose an identity (a name or SHA-1 hash);
 # LISETTE_SIGN_IDENTITY=- signs ad hoc. A new signature changes the app's
-# designated requirement: macOS asks once more before giving lisette its
+# designated requirement: macOS asks once more before giving Lisette its
 # Keychain items.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,7 +25,9 @@ for a in "$@"; do
     *) echo "unknown argument: $a" >&2; exit 2 ;;
   esac
 done
-APP_NAME=lisette BIN=lisette-app BUNDLE_ID=com.lisette.app
+# The name people see is capitalized; the bundle id (the app's identity for
+# the Keychain, Touch ID and privacy settings) stays as it always was.
+APP_NAME=Lisette BIN=lisette-app BUNDLE_ID=com.lisette.app
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 ICON=assets/icon
 for f in Assets.car lisette.icns; do
@@ -83,7 +87,8 @@ echo "==> Done: $APP"
 
 if [ "$INSTALL" = 1 ]; then
   DEST="/Applications/$APP_NAME.app"
-  if pgrep -qf "$DEST/Contents/MacOS/$APP_NAME"; then
+  # Case-insensitive: an older /Applications/lisette.app is this path too.
+  if pgrep -qif "$DEST/Contents/MacOS/$APP_NAME"; then
     echo "    $APP_NAME is running from $DEST: quit it, then rerun with --install" >&2
     exit 1
   fi

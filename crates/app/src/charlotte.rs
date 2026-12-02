@@ -82,11 +82,11 @@ impl Handler for Bridge {
     fn run(&self, row: &str, action: &str) -> Result<Then, String> {
         let (row, action) = (row.to_owned(), action.to_owned());
         self.ask(|tx| Job::Run(row, action, tx), SLOW)
-            .unwrap_or_else(|| Err("lisette did not answer in time.".into()))
+            .unwrap_or_else(|| Err("Lisette did not answer in time.".into()))
     }
 
     fn rejected(&self, reason: &str) {
-        eprintln!("lisette: refused a Charlotte connection: {reason}");
+        eprintln!("Lisette: refused a Charlotte connection: {reason}");
     }
 }
 
@@ -161,7 +161,7 @@ fn actions(row: &provider::Row, website: bool) -> Vec<Action> {
     if website {
         a.push(action("open", "Open Website", Some("cmd+o")));
     }
-    a.push(action("edit", "Show in lisette", Some("cmd+e")));
+    a.push(action("edit", "Show in Lisette", Some("cmd+e")));
     a
 }
 
@@ -201,28 +201,28 @@ fn rows(query: &str) -> Vec<Row> {
             .collect(),
         Status::Locked => vec![special(
             UNLOCK,
-            "Unlock lisette",
+            "Unlock Lisette",
             if state::touch_id_ready() {
                 "With Touch ID"
             } else {
-                "In lisette's quick access"
+                "In Lisette's quick access"
             },
             "lock",
             action("unlock", "Unlock", None),
         )],
         Status::SignedOut => vec![special(
             SIGN_IN,
-            "Sign in to lisette",
-            "Opens lisette",
+            "Sign in to Lisette",
+            "Opens Lisette",
             "log-in",
-            action("open", "Open lisette", None),
+            action("open", "Open Lisette", None),
         )],
         Status::Busy => vec![special(
             BUSY,
-            "lisette is busy",
+            "Lisette is busy",
             "Unlocking or signing in",
             "loader",
-            action("open", "Show lisette", None),
+            action("open", "Show Lisette", None),
         )],
     }
 }
@@ -263,7 +263,7 @@ async fn run(row: &str, action: &str) -> Result<Then, String> {
         (UNLOCK | SIGN_IN | BUSY, _) => refuse(),
         _ => {
             if now != Status::Ready {
-                return Err("lisette is locked.".into());
+                return Err("Lisette is locked.".into());
             }
             let Some(r) = provider::row(row) else {
                 return Err("No such item.".into());
@@ -348,7 +348,7 @@ pub(crate) fn page_changed(page: Page) {
 fn manifest() -> Manifest {
     let mut m = Manifest::new(
         NAME,
-        "lisette",
+        "Lisette",
         "com.lisette.app",
         charlotte_provider::default_socket(NAME),
         "pw",
@@ -373,9 +373,9 @@ fn start() -> Result<(), String> {
     if SERVER.lock().unwrap().is_some() {
         return Ok(());
     }
-    let handler = handler().ok_or("lisette has not started")?;
+    let handler = handler().ok_or("Lisette has not started")?;
     let server = Server::start(&manifest(), trust(), handler).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AddrInUse => "another lisette is already serving Charlotte".into(),
+        std::io::ErrorKind::AddrInUse => "another Lisette is already serving Charlotte".into(),
         _ => e.to_string(),
     })?;
     *SERVER.lock().unwrap() = Some(server);
@@ -419,7 +419,7 @@ pub(crate) fn set_enabled(on: bool) {
         Ok(()) => match (on, if on { start() } else { stop() }) {
             (true, Ok(())) => ON.to_owned(),
             (true, Err(e)) => format!("On, but not reachable: {e}."),
-            (false, Ok(())) => "Off. Charlotte no longer lists lisette.".to_owned(),
+            (false, Ok(())) => "Off. Charlotte no longer lists Lisette.".to_owned(),
             (false, Err(e)) => format!("Off, but the manifest stays: {e}."),
         },
     };

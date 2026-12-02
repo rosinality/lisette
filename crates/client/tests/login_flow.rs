@@ -88,7 +88,7 @@ fn password_login_sends_the_sdk_form_and_reads_keys() {
     assert_eq!(f["client_id"], "desktop");
     assert_eq!(f["deviceType"], "7");
     assert_eq!(f["deviceIdentifier"], DEVICE);
-    assert_eq!(f["deviceName"], "lisette");
+    assert_eq!(f["deviceName"], "Lisette");
     assert!(!f.contains_key("twoFactorToken"));
     assert_eq!(seen[0].headers["auth-email"], "dXNlckBleGFtcGxlLmNvbQ");
 }

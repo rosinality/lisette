@@ -115,7 +115,7 @@ pub fn open(
 }
 
 /// What sign-in says of an account in the newer format.
-const V2_REFUSED: &str = "This account uses Bitwarden's newer encryption (v2), which lisette \
+const V2_REFUSED: &str = "This account uses Bitwarden's newer encryption (v2), which Lisette \
                           cannot open yet.";
 
 /// Why a newer sync was not taken in place of the vault in hand.
@@ -129,7 +129,7 @@ pub enum ResyncError {
     /// The account moved to the newer (v2) encryption, which lisette
     /// cannot open: the vault in hand stays as it was.
     #[error(
-        "the account moved to Bitwarden's newer encryption (v2), which lisette cannot open \
+        "the account moved to Bitwarden's newer encryption (v2), which Lisette cannot open \
          yet; this vault stays as last synced"
     )]
     NewFormat,
@@ -621,7 +621,7 @@ fn login_and_sync(
             if supported.is_empty() {
                 return Err(fail(
                     format!(
-                        "lisette cannot do this account's two-step login yet ({}). It takes \
+                        "Lisette cannot do this account's two-step login yet ({}). It takes \
                          an authenticator app, email codes or a YubiKey (OTP): add one of \
                          them in the web vault to sign in here.",
                         listed.join(", ")

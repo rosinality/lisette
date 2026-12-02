@@ -173,7 +173,7 @@ fn touch_id_approves_signatures() {
     // Touch ID is up (the fake counts the prompt after its delay).
     routed::idle(&mut app, Duration::from_millis(300));
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "text:1 of 1 items · synced just now");
@@ -190,7 +190,7 @@ fn touch_id_approves_signatures() {
     // Touch ID is up (the fake counts the prompt after its delay).
     routed::idle(&mut app, Duration::from_millis(300));
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "text:1 of 1 items · synced just now");

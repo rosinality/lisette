@@ -116,7 +116,7 @@ fn icons_are_fetched_once_cached_sealed_and_removed() {
     // without asking again (the service had no icon for the wiki: that is
     // kept too).
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     assert_eq!(app.screen().count("id:icon-github.com"), Ok(0));
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
@@ -152,7 +152,7 @@ fn icons_are_fetched_once_cached_sealed_and_removed() {
     // Signing out deletes the cache.
     app.press_window_close("settings").unwrap();
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.press("role:button[Sign out]").unwrap();
     wait(&mut app, "text:Sign in to Bitwarden");
     assert!(cached().is_none());

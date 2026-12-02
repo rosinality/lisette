@@ -110,7 +110,7 @@ fn sign_in_search_select_lock_and_unlock_locally() {
 
     // Lock, then a wrong password: refused locally, nothing sent.
     app.press_key("mod+l").unwrap();
-    app.wait_for("text:lisette is locked").unwrap();
+    app.wait_for("text:Lisette is locked").unwrap();
     assert!(!app.screen().shows("234234"));
     app.type_text("id:password", "wrong").unwrap();
     app.submit("id:password").unwrap();
@@ -122,7 +122,7 @@ fn sign_in_search_select_lock_and_unlock_locally() {
 
     // Sign out forgets the vault; the form keeps the saved email and KDF.
     app.press_key("mod+l").unwrap();
-    app.wait_for("text:lisette is locked").unwrap();
+    app.wait_for("text:Lisette is locked").unwrap();
     app.press("role:button[Sign out]").unwrap();
     app.wait_for("text:Sign in to Bitwarden").unwrap();
     assert_eq!(config.cache(), None, "sign-out deletes the cache");

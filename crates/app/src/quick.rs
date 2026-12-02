@@ -26,7 +26,7 @@ pub(crate) fn quick_window() -> impl IntoElement {
     window()
         .id("quick")
         .kind(WindowKind::Popup)
-        .title("lisette quick access")
+        .title("Lisette quick access")
         .default_size(size(px(560.0), px(380.0)))
         .open(move || quick().with(|q| q.open))
         .on_open_change(move |c| {
@@ -54,7 +54,7 @@ pub(crate) fn quick_window() -> impl IntoElement {
                     })
                     .into_element(),
                     Status::SignedOut => {
-                        muted_text(|| "Sign in to Bitwarden in lisette's window first.".into())
+                        muted_text(|| "Sign in to Bitwarden in Lisette's window first.".into())
                             .into_element()
                     }
                 }))
@@ -240,7 +240,7 @@ fn unlock_view() -> impl IntoElement {
     }
     view()
         .gap_2()
-        .child(text("lisette is locked").text_color(color::TEXT))
+        .child(text("Lisette is locked").text_color(color::TEXT))
         .child(
             input()
                 .placeholder("Master password".to_owned())

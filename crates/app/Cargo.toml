@@ -4,6 +4,7 @@ description = "The lisette desktop app, on nsh."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
@@ -14,10 +15,22 @@ path = "src/main.rs"
 # Dev only: the `shots` example signs in to its fake server by itself, to
 # take screenshots. Never in a release build.
 shots = []
+# Lisette's rows in Charlotte's panel. Charlotte's provider crate is a
+# sibling checkout (../charlotte), not public: off unless asked for
+# (cargo build --features charlotte).
+charlotte = ["dep:charlotte-provider"]
 
 [[example]]
 name = "shots"
 required-features = ["shots"]
+
+[[test]]
+name = "charlotte"
+required-features = ["charlotte"]
+
+[[test]]
+name = "charlotte_socket"
+required-features = ["charlotte"]
 
 [dependencies]
 lisette-client = { path = "../client" }
@@ -33,8 +46,9 @@ serde_json = "1"
 zeroize = "1"
 # Local dates for "Password updated …".
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-# Charlotte's provider protocol (a sibling checkout of the charlotte repo).
-charlotte-provider = { path = "../../../charlotte/provider" }
+# Charlotte's provider protocol (a sibling checkout of the charlotte repo),
+# with the `charlotte` feature only.
+charlotte-provider = { path = "../../../charlotte/provider", optional = true }
 # The SSH agent socket's peer (getpeereid, LOCAL_PEERPID, proc_pidpath).
 libc = "0.2"
 
@@ -55,7 +69,6 @@ nsh-engine = { version = "=0.7.2", default-features = false }
 nsh-testing = { version = "=0.7.2", default-features = false }
 serde_json = "1"
 tiny_http = "0.12"
-charlotte-provider = { path = "../../../charlotte/provider" }
 
 # The `shots` example takes pictures of its own window (no Screen Recording
 # permission needed for that).

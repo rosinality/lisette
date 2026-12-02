@@ -51,7 +51,7 @@ pub enum ApiError {
     SessionExpired,
     /// The server answered with a redirect, which is never followed: it
     /// could send credentials to another host.
-    #[error("server answered with a redirect, which lisette does not follow")]
+    #[error("server answered with a redirect, which Lisette does not follow")]
     Redirect,
     /// Any other error status. `code` is the OAuth `error` field when there
     /// is one (such as `invalid_grant`); it is a fixed identifier, not text

@@ -399,7 +399,7 @@ fn check_editable(item: &Value) -> Result<Kind, String> {
         return refuse("You can view this item but not change it.");
     }
     if item.get("viewPassword").and_then(Value::as_bool) == Some(false) {
-        return refuse("This item's password is hidden from you, so lisette does not change it.");
+        return refuse("This item's password is hidden from you, so Lisette does not change it.");
     }
     let kind = match item.get("type").and_then(Value::as_u64) {
         Some(1) => Kind::Login,
@@ -407,18 +407,18 @@ fn check_editable(item: &Value) -> Result<Kind, String> {
         Some(3) => Kind::Card,
         Some(4) => Kind::Identity,
         Some(5) => Kind::SshKey,
-        _ => return refuse("lisette does not edit this kind of item yet."),
+        _ => return refuse("Lisette does not edit this kind of item yet."),
     };
     let blob = str_field(item, "data")
         .and_then(|d| serde_json::from_str::<Value>(d).ok())
         .is_some_and(|d| d.get("format_version").is_some());
     if present("partialData") || blob || has_type7(item) {
-        return refuse("This item uses a newer format that lisette does not edit yet.");
+        return refuse("This item uses a newer format that Lisette does not edit yet.");
     }
     let known: Vec<&str> = CARRIED.iter().chain(NOT_CARRIED).copied().collect();
     if let Some(k) = unknown_field(item, &known) {
         return refuse(format!(
-            "This item has a field lisette does not know (\"{k}\"), so it is not edited here."
+            "This item has a field Lisette does not know (\"{k}\"), so it is not edited here."
         ));
     }
     let card: Vec<&str> = CARD.iter().map(|p| p.key).collect();
@@ -435,7 +435,7 @@ fn check_editable(item: &Value) -> Result<Kind, String> {
             .and_then(|o| unknown_field(o, known))
         {
             return refuse(format!(
-                "This {what} has a field lisette does not know (\"{k}\"), so it is not edited here."
+                "This {what} has a field Lisette does not know (\"{k}\"), so it is not edited here."
             ));
         }
     }
@@ -452,17 +452,17 @@ fn check_editable(item: &Value) -> Result<Kind, String> {
             .is_some();
         if let Some(k) = unknown_field(f, FIELD_FIELDS) {
             return refuse(format!(
-                "A custom field of this item has a part lisette does not know (\"{k}\")."
+                "A custom field of this item has a part Lisette does not know (\"{k}\")."
             ));
         }
         if !known_kind {
-            return refuse("This item has a kind of custom field lisette does not know.");
+            return refuse("This item has a kind of custom field Lisette does not know.");
         }
     }
     if let Some(login) = item.get("login").filter(|l| !l.is_null()) {
         if let Some(k) = unknown_field(login, LOGIN_FIELDS) {
             return refuse(format!(
-                "This login has a field lisette does not know (\"{k}\"), so it is not edited here."
+                "This login has a field Lisette does not know (\"{k}\"), so it is not edited here."
             ));
         }
         for u in login
@@ -473,7 +473,7 @@ fn check_editable(item: &Value) -> Result<Kind, String> {
         {
             if let Some(k) = unknown_field(u, URI_FIELDS) {
                 return refuse(format!(
-                    "A website of this login has a field lisette does not know (\"{k}\")."
+                    "A website of this login has a field Lisette does not know (\"{k}\")."
                 ));
             }
         }
@@ -936,7 +936,7 @@ impl Vault {
                 });
                 req[object] = Value::Object(obj);
             }
-            _ => return refuse("lisette does not make this kind of item."),
+            _ => return refuse("Lisette does not make this kind of item."),
         }
         let mut fields = Vec::new();
         for f in &draft.fields {

@@ -97,7 +97,7 @@ fn auto_lock_choice_applies_to_the_open_vault() {
     let mut engine = EngineConfig::new(Root::of::<App>());
     engine.environment.os = Os::MacOs;
     let mut app = Headless::start(engine).unwrap();
-    app.wait_for("text:lisette is locked").unwrap();
+    app.wait_for("text:Lisette is locked").unwrap();
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     app.wait_for("text:1 of 1 items · synced just now").unwrap();
@@ -106,7 +106,7 @@ fn auto_lock_choice_applies_to_the_open_vault() {
     app.press_key("mod+,").unwrap();
     app.wait_for("id:auto-lock-never").unwrap();
     app.press("id:auto-lock-never").unwrap();
-    app.wait_for("text:lisette locks only when the Mac sleeps, on Lock (⌘L), or on quit.")
+    app.wait_for("text:Lisette locks only when the Mac sleeps, on Lock (⌘L), or on quit.")
         .unwrap();
     assert_eq!(config.auto_lock(), Some(AutoLock::Never));
     app.wait(Duration::from_secs(5)).unwrap();
@@ -118,7 +118,7 @@ fn auto_lock_choice_applies_to_the_open_vault() {
 
     // A duration is saved and named.
     app.press("id:auto-lock-60").unwrap();
-    app.wait_for("text:lisette locks after 1 hour without use of the Mac.")
+    app.wait_for("text:Lisette locks after 1 hour without use of the Mac.")
         .unwrap();
     assert_eq!(config.auto_lock(), Some(AutoLock::Minutes(60)));
     let _ = std::fs::remove_dir_all(dir);

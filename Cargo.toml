@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
+license = "MIT OR Apache-2.0"
 
 # Tests sign in with real KDFs (PBKDF2 600 000 rounds, Argon2id): unoptimized
 # they take seconds per sign-in. Optimize the crypto (lisette-core and the

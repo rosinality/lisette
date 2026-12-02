@@ -90,7 +90,7 @@ pub const LISETTE_MACOS: ClientIdentity = ClientIdentity {
     client_name: "desktop",
     client_version: "2026.11.0",
     device_type: 7,
-    device_name: "lisette",
+    device_name: "Lisette",
     user_agent: concat!("lisette/", env!("CARGO_PKG_VERSION")),
 };
 

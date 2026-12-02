@@ -97,7 +97,7 @@ fn opens_locked_from_the_cache_and_unlocks_offline() {
     configure(app_config);
 
     let mut app = Headless::start(EngineConfig::new(Root::of::<App>())).unwrap();
-    app.wait_for("text:lisette is locked").unwrap();
+    app.wait_for("text:Lisette is locked").unwrap();
     app.wait_for("text:Vault synced just now. Unlocking works offline.")
         .unwrap();
 
@@ -116,7 +116,7 @@ fn opens_locked_from_the_cache_and_unlocks_offline() {
 
     // Signing out deletes the cache, and the form keeps the email.
     app.press_key("mod+l").unwrap();
-    app.wait_for("text:lisette is locked").unwrap();
+    app.wait_for("text:Lisette is locked").unwrap();
     app.press("role:button[Sign out]").unwrap();
     app.wait_for("text:Sign in to Bitwarden").unwrap();
     assert_eq!(config.cache(), None);

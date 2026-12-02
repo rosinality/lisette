@@ -111,7 +111,7 @@ fn closing_the_window_keeps_lisette_running() {
     let mut engine = EngineConfig::new(Root::of::<App>());
     engine.environment.os = Os::MacOs;
     let mut app = Headless::start(engine).unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "text:1 of 1 items · synced just now");
@@ -135,5 +135,5 @@ fn closing_the_window_keeps_lisette_running() {
     }
     app.reopen().unwrap();
     wait_windows(&mut app, &["main"]);
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
 }

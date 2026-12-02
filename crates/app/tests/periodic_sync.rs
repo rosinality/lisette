@@ -196,7 +196,7 @@ fn periodic_check_downloads_only_changes_and_sync_now_always() {
 
     // Locked: no requests at all.
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     idle(&mut app, Duration::from_millis(300));
     let before = state.lock().unwrap().seen.len();
     idle(&mut app, Duration::from_millis(2500));

@@ -55,7 +55,7 @@ fn wait(app: &mut Headless, what: &str) {
 
 fn lock_and_unlock(app: &mut Headless) {
     app.press_key("mod+l").unwrap();
-    wait(app, "text:lisette is locked");
+    wait(app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(app, "text:1 of 1 items · synced just now");
@@ -115,7 +115,7 @@ fn refused_and_undecryptable_syncs_change_nothing() {
     configure(cfg);
 
     let mut app = Headless::start(EngineConfig::new(Root::of::<App>())).unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "text:1 of 1 items · synced just now");

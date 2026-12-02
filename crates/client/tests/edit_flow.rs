@@ -283,14 +283,14 @@ fn items_that_cannot_be_carried_whole_are_refused() {
         ("hidden", Box::new(|i| i["viewPassword"] = json!(false))),
         ("this kind of item", Box::new(|i| i["type"] = json!(9))),
         (
-            "This card has a field lisette does not know (\"pin\")",
+            "This card has a field Lisette does not know (\"pin\")",
             Box::new(|i| {
                 i["type"] = json!(3);
                 i["card"] = json!({ "number": null, "pin": "x" });
             }),
         ),
         (
-            "This SSH key has a field lisette does not know (\"comment\")",
+            "This SSH key has a field Lisette does not know (\"comment\")",
             Box::new(|i| {
                 i["type"] = json!(5);
                 i["sshKey"] = json!({ "comment": "x" });

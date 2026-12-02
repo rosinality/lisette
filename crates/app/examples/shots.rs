@@ -212,7 +212,7 @@ fn main() -> impl std::process::Termination {
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<App>()),
         platform::AppOptions {
-            title: "lisette shots".to_owned(),
+            title: "Lisette shots".to_owned(),
             size: (1080, 640),
             background: true,
             appearance,

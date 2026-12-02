@@ -14,7 +14,7 @@ pub(crate) fn settings_window() -> impl IntoElement {
     window()
         .id("settings")
         .kind(WindowKind::Dialog)
-        .title("lisette Settings")
+        .title("Lisette Settings")
         .default_size(size(px(520.0), px(640.0)))
         .open(move || settings().with(|s| s.open))
         .on_open_change(|c| {
@@ -265,13 +265,19 @@ fn icons_section() -> impl IntoElement {
             text(
                 "Icons come from Bitwarden's icon service, which then learns the names of \
                  the sites in your vault (never their addresses, usernames or passwords). \
-                 lisette asks once per site and keeps them encrypted with your vault.",
+                 Lisette asks once per site and keeps them encrypted with your vault.",
             )
             .text_color(color::MUTED),
         )
 }
 
 /// Charlotte: lisette's rows in Charlotte's panel, off unless turned on.
+#[cfg(not(feature = "charlotte"))]
+fn charlotte_section() -> impl IntoElement {
+    view()
+}
+
+#[cfg(feature = "charlotte")]
 fn charlotte_section() -> impl IntoElement {
     let on = move || {
         settings().with(|s| s.version);
@@ -318,8 +324,8 @@ fn charlotte_section() -> impl IntoElement {
         )
         .child(
             text(
-                "Charlotte (signed by the same developer as lisette) can then list your \
-                 items and ask lisette to copy one. Passwords never leave lisette.",
+                "Charlotte (signed by the same developer as Lisette) can then list your \
+                 items and ask Lisette to copy one. Passwords never leave Lisette.",
             )
             .text_color(color::MUTED),
         )
@@ -443,7 +449,7 @@ fn agent_section() -> impl IntoElement {
                         .items_center()
                         .gap_2()
                         .child(
-                            text("Ask once per key and app, until lisette locks")
+                            text("Ask once per key and app, until Lisette locks")
                                 .flex_1()
                                 .text_color(color::TEXT),
                         )

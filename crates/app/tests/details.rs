@@ -185,7 +185,7 @@ fn reveal_copy_clear_totp_notes_and_auto_lock() {
         "text:Password copied. The clipboard clears in 1 s.",
     );
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.first_render().unwrap();
     assert_eq!(clipboard.memory_text(), None);
 
@@ -194,7 +194,7 @@ fn reveal_copy_clear_totp_notes_and_auto_lock() {
     app.submit("id:password").unwrap();
     wait(&mut app, "text:2 of 2 items · synced just now");
     std::thread::sleep(Duration::from_millis(4500));
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
 
     let _ = std::fs::remove_dir_all(dir);
 }

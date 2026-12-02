@@ -41,12 +41,12 @@ pub enum SshKeyError {
     NeedsPassphrase,
     #[error("Wrong passphrase for this key.")]
     WrongPassphrase,
-    #[error("This is not a private key lisette can read (OpenSSH, PKCS#8 or PKCS#1 PEM).")]
+    #[error("This is not a private key Lisette can read (OpenSSH, PKCS#8 or PKCS#1 PEM).")]
     NotAKey,
     #[error("This kind of key is not supported: Ed25519, RSA and ECDSA (OpenSSH) are.")]
     Unsupported,
     #[error(
-        "lisette reads this encrypted key format only as OpenSSH: convert it with `ssh-keygen -p -f <file>` first."
+        "Lisette reads this encrypted key format only as OpenSSH: convert it with `ssh-keygen -p -f <file>` first."
     )]
     Encrypted,
     #[error("Making the key failed: {0}")]

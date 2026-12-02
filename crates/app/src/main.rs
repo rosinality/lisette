@@ -8,7 +8,7 @@ fn main() -> impl std::process::Termination {
     let config = match Config::default_dir() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("lisette: {e}");
+            eprintln!("Lisette: {e}");
             std::process::exit(1);
         }
     };
@@ -24,7 +24,7 @@ fn main() -> impl std::process::Termination {
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<App>()),
         platform::AppOptions {
-            title: "lisette".to_owned(),
+            title: "Lisette".to_owned(),
             size: (1080, 640),
             ..Default::default()
         },

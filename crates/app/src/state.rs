@@ -1201,6 +1201,7 @@ pub(crate) fn copy(field: Field, id: &str) -> Copied {
 
 /// Copies a field now, for a caller that must know it is on the clipboard
 /// before it answers (Charlotte).
+#[cfg_attr(not(feature = "charlotte"), allow(dead_code))]
 pub(crate) async fn copy_now(field: Field, id: &str) -> Result<(), String> {
     let value = field_value(field, id).ok_or_else(|| format!("{} is empty.", field.label(id)))?;
     if put_on_clipboard(field.label(id), value, field.secret()).await {
@@ -2053,9 +2054,9 @@ pub(crate) fn set_auto_lock(choice: AutoLock) {
     let note = match cfg.config.save_auto_lock(choice) {
         Ok(()) => match choice {
             AutoLock::Never => {
-                "lisette locks only when the Mac sleeps, on Lock (⌘L), or on quit.".to_owned()
+                "Lisette locks only when the Mac sleeps, on Lock (⌘L), or on quit.".to_owned()
             }
-            m => format!("lisette locks after {} without use of the Mac.", m.label()),
+            m => format!("Lisette locks after {} without use of the Mac.", m.label()),
         },
         Err(e) => format!("Not saved: {e}"),
     };
@@ -2540,7 +2541,7 @@ fn send_write(
     }
     let result = result.map_err(|e| match e {
         ApiError::Network(_) => (
-            format!("{e}. It may or may not have been {done}; lisette syncs to find out."),
+            format!("{e}. It may or may not have been {done}; Lisette syncs to find out."),
             true,
         ),
         // `lastKnownRevisionDate` was older than the server's: the item
@@ -2548,7 +2549,7 @@ fn send_write(
         // that change, so the draft stays and a sync brings the new version.
         ApiError::Refused(m) if m.to_lowercase().contains("out of date") => (
             "Not saved: this item was changed elsewhere since you began editing. \
-             Your changes are still here; lisette syncs the new version. \
+             Your changes are still here; Lisette syncs the new version. \
              Cancel and edit again to start from it."
                 .to_owned(),
             true,

@@ -242,7 +242,7 @@ fn chosen_items_move_to_the_trash() {
     // server's sync failing, the list comes from it.
     sync_fails.store(true, Ordering::SeqCst);
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     app.type_text("id:password", "asdfasdfasdf").unwrap();
     app.submit("id:password").unwrap();
     wait(&mut app, "id:row-echo");

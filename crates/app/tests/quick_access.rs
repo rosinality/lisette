@@ -130,7 +130,7 @@ fn quick_access_unlocks_searches_and_copies() {
     let mut engine = EngineConfig::new(Root::of::<App>());
     engine.environment.os = Os::MacOs;
     let mut app = Headless::start(engine).unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     assert_eq!(windows(&mut app), ["main"]);
 
     // Locked: quick access asks for the master password, then searches.
@@ -191,7 +191,7 @@ fn quick_access_unlocks_searches_and_copies() {
     app.press("id:touch-id-toggle").unwrap();
     wait(&mut app, "text:Touch ID unlock is on.");
     app.press_key("mod+l").unwrap();
-    wait(&mut app, "text:lisette is locked");
+    wait(&mut app, "text:Lisette is locked");
     let prompts = bio.fake_state().unwrap().prompts;
     open_quick(&mut app);
     wait(&mut app, "id:quick-search");

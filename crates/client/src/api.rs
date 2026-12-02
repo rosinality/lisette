@@ -470,6 +470,59 @@ impl Api {
 }
 
 impl Api {
+    /// Moves items into a folder (`PUT /ciphers/move`; `None`: out of any
+    /// folder), at most [`BULK_MAX`] ids per request as bitwarden.com
+    /// allows. The server answers with no body.
+    pub fn move_ciphers(
+        &self,
+        access_token: &str,
+        ids: &[String],
+        folder_id: Option<&str>,
+    ) -> Result<(), ApiError> {
+        if ids.iter().any(|id| plain_id(id).is_err()) {
+            return Err(ApiError::Protocol("item id is not a plain id"));
+        }
+        if let Some(f) = folder_id {
+            plain_id(f)?;
+        }
+        let url = format!("{}/ciphers/move", self.endpoints.api);
+        for chunk in ids.chunks(BULK_MAX) {
+            let resp = self
+                .with_headers(self.agent.put(&url))
+                .header("Authorization", format!("Bearer {access_token}"))
+                .send_json(serde_json::json!({ "ids": chunk, "folderId": folder_id }));
+            match read(resp)? {
+                (200..=299, _) => {}
+                (status, v) => return Err(refusal(status, &v)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets an item's folder and favorite (`PUT /ciphers/{id}/partial`),
+    /// the two things that are the user's own even on an item they may not
+    /// edit. Both are always sent: a missing folder takes the item out of
+    /// its folder. The answer is the item.
+    pub fn put_cipher_partial(
+        &self,
+        access_token: &str,
+        id: &str,
+        folder_id: Option<&str>,
+        favorite: bool,
+    ) -> Result<Value, ApiError> {
+        if let Some(f) = folder_id {
+            plain_id(f)?;
+        }
+        let url = format!("{}/ciphers/{}/partial", self.endpoints.api, plain_id(id)?);
+        let resp = self
+            .with_headers(self.agent.put(&url))
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send_json(serde_json::json!({ "folderId": folder_id, "favorite": favorite }));
+        write_answer(read(resp)?)
+    }
+}
+
+impl Api {
     /// Creates a folder (`POST /folders`, its name encrypted with the user
     /// key); the answer is the folder (`id`, `name`, `revisionDate`).
     pub fn post_folder(&self, access_token: &str, name: &str) -> Result<Value, ApiError> {

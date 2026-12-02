@@ -375,3 +375,55 @@ fn trash_sends_ids_in_requests_of_at_most_500() {
     assert!(api(ep).trash_ciphers("tok", &["../x".into()]).is_err());
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[test]
+fn move_sends_ids_in_requests_of_at_most_500_and_partial_keeps_the_folder() {
+    let (ep, seen) = fake_server(vec![(200, "", None), (200, "", None)]);
+    let ids: Vec<String> = (0..501).map(|i| format!("id-{i}")).collect();
+    api(ep).move_ciphers("tok", &ids, Some("work")).unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|s| s.path == "/api/ciphers/move"));
+    let body = |s: &common::Seen| serde_json::from_str::<serde_json::Value>(&s.body).unwrap();
+    assert_eq!(body(&seen[0])["ids"].as_array().unwrap().len(), 500);
+    assert_eq!(body(&seen[1])["ids"].as_array().unwrap().len(), 1);
+    assert!(seen.iter().all(|s| body(s)["folderId"] == "work"));
+    drop(seen);
+
+    // Out of any folder: an explicit null.
+    let (ep, seen) = fake_server(vec![(200, "", None)]);
+    api(ep).move_ciphers("tok", &["a".into()], None).unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&seen[0].body).unwrap(),
+        serde_json::json!({ "ids": ["a"], "folderId": null })
+    );
+    drop(seen);
+
+    // A bad folder or item id is never sent.
+    let (ep, seen) = fake_server(vec![]);
+    assert!(
+        api(ep.clone())
+            .move_ciphers("tok", &["a".into()], Some("../x"))
+            .is_err()
+    );
+    assert!(
+        api(ep)
+            .put_cipher_partial("tok", "../x", None, true)
+            .is_err()
+    );
+    assert!(seen.lock().unwrap().is_empty());
+
+    // The partial update sends the folder with the favorite.
+    let (ep, seen) = fake_server(vec![(200, r#"{"id":"a","favorite":true}"#, None)]);
+    let reply = api(ep)
+        .put_cipher_partial("tok", "a", Some("home"), true)
+        .unwrap();
+    assert_eq!(reply["favorite"], true);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].path, "/api/ciphers/a/partial");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&seen[0].body).unwrap(),
+        serde_json::json!({ "folderId": "home", "favorite": true })
+    );
+}

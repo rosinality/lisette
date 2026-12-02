@@ -114,6 +114,9 @@ pub struct Demo {
     /// "new": a folder's name asked; "delete": deleting the first folder
     /// asked.
     pub folder: String,
+    /// "items": the chosen rows (or the selected one) dragged over Home;
+    /// "folder": the last folder dragged above the first.
+    pub drag: String,
 }
 
 /// Dev only: whether the demo shows the password history.
@@ -160,6 +163,27 @@ pub(crate) fn run_demo() {
             match (d.folder.as_str(), first) {
                 ("new", _) => begin_new_folder(),
                 ("delete", Some(id)) => ask_delete_folder(&id),
+                _ => {}
+            }
+            let ids: Vec<String> = folders().into_iter().map(|f| f.id).collect();
+            match (d.drag.as_str(), ids.first(), ids.last()) {
+                ("items", Some(first), _) => {
+                    let l = list_state().with_untracked(|l| l.clone());
+                    let items = if l.marked.is_empty() {
+                        list(&l.category, &l.query)
+                            .get(l.selected)
+                            .map(|e| vec![e.id.clone()])
+                            .unwrap_or_default()
+                    } else {
+                        l.marked
+                    };
+                    let over = ids.get(1).unwrap_or(first).clone();
+                    crate::dnd::demo(crate::dnd::What::Items(items), Category::Folder(over));
+                }
+                ("folder", Some(first), Some(last)) => crate::dnd::demo(
+                    crate::dnd::What::Folder(last.clone()),
+                    Category::Folder(first.clone()),
+                ),
                 _ => {}
             }
             match d.open.as_str() {
@@ -490,6 +514,11 @@ struct Store {
     reprompt_password: Zeroizing<String>,
     /// What the trash confirmation's master password field holds.
     trash_password: Zeroizing<String>,
+    /// A move to a folder or a favorite change is with the server: no
+    /// other starts meanwhile.
+    changing: bool,
+    /// The folders' order (lisette's own), once read from the settings.
+    folder_order: Option<Vec<String>>,
 }
 
 /// An access token and when to stop using it.
@@ -565,6 +594,7 @@ pub(crate) struct SidebarItem {
 /// The sidebar: every item, favorites, each kind present, the folders and
 /// the collections.
 pub(crate) fn sidebar() -> Vec<SidebarItem> {
+    let ordered = folders();
     STORE.with(|s| {
         let s = s.borrow();
         let Some(v) = s.vault.as_ref() else {
@@ -593,7 +623,7 @@ pub(crate) fn sidebar() -> Vec<SidebarItem> {
         }
         // Always a "Folders" heading: it is where a folder is added.
         let mut heading = Some("Folders");
-        for f in v.folders() {
+        for f in &ordered {
             out.push(item(
                 Category::Folder(f.id.clone()),
                 f.name.clone(),
@@ -1449,8 +1479,10 @@ pub(crate) fn sign_out() {
         let mut s = s.borrow_mut();
         stop_session(&mut s);
         s.offline = None;
-        // Signing out forgets the cached vault too.
+        // Signing out forgets the cached vault too, and the folders' order.
         let _ = app_config().config.remove_cache();
+        let _ = app_config().config.remove_folder_order();
+        s.folder_order = None;
     });
     crate::icons::delete();
     clear_clipboard_now();
@@ -2241,9 +2273,60 @@ pub(crate) fn cancel_edit() {
     editor().set(Editor::default());
 }
 
-/// The folders, for the editor's folder choice.
+/// The folders in the order shown (the sidebar, the editor's folder
+/// choice): as arranged in lisette, then the others by name.
 pub(crate) fn folders() -> Vec<lisette_client::items::Group> {
-    with_vault(|v| v.folders().to_vec()).unwrap_or_default()
+    let mut all = with_vault(|v| v.folders().to_vec()).unwrap_or_default();
+    let order = folder_order();
+    let rank = |id: &str| order.iter().position(|o| o == id).unwrap_or(usize::MAX);
+    // Stable: those not arranged keep the vault's order, by name.
+    all.sort_by_key(|f| rank(&f.id));
+    all
+}
+
+/// The folders' order as saved, read once.
+fn folder_order() -> Vec<String> {
+    if let Some(o) = STORE.with(|s| s.borrow().folder_order.clone()) {
+        return o;
+    }
+    let o = app_config().config.folder_order();
+    STORE.with(|s| s.borrow_mut().folder_order = Some(o.clone()));
+    o
+}
+
+/// Puts folder `id` at `place` among the others (0: first), as dragged
+/// in the sidebar. Only lisette shows this order: Bitwarden keeps none.
+pub(crate) fn place_folder(id: &str, place: usize) {
+    let mut ids: Vec<String> = folders().into_iter().map(|f| f.id).collect();
+    let Some(from) = ids.iter().position(|i| i == id) else {
+        return;
+    };
+    let moved = ids.remove(from);
+    let place = place.min(ids.len());
+    ids.insert(place, moved);
+    if place == from {
+        return;
+    }
+    let _ = app_config().config.save_folder_order(&ids);
+    STORE.with(|s| s.borrow_mut().folder_order = Some(ids));
+    ui().update(|u| u.version += 1);
+}
+
+/// Moves folder `id` one place up (`-1`) or down (`1`).
+pub(crate) fn shift_folder(id: &str, by: isize) {
+    let ids: Vec<String> = folders().into_iter().map(|f| f.id).collect();
+    if let Some(at) = ids.iter().position(|i| i == id) {
+        let to = at as isize + by;
+        if (0..ids.len() as isize).contains(&to) {
+            place_folder(id, to as usize);
+        }
+    }
+}
+
+/// Where folder `id` is among the folders, and how many there are.
+pub(crate) fn folder_place(id: &str) -> Option<(usize, usize)> {
+    let ids: Vec<String> = folders().into_iter().map(|f| f.id).collect();
+    ids.iter().position(|i| i == id).map(|at| (at, ids.len()))
 }
 
 /// A folder's name.
@@ -2281,6 +2364,18 @@ enum Write {
     /// Deletes a folder; answered with `Null`.
     FolderDelete {
         id: String,
+    },
+    /// Moves items into a folder (`None`: out of any); answered with
+    /// `Null`.
+    Move {
+        ids: Vec<String>,
+        folder: Option<String>,
+    },
+    /// Sets the favorite of items (each with its folder, which goes with
+    /// it); answered with the items, in order.
+    Favorite {
+        items: Vec<(String, Option<String>)>,
+        favorite: bool,
     },
 }
 
@@ -2329,9 +2424,19 @@ fn send_write(
         Write::FolderDelete { id } => api
             .delete_folder(token, id)
             .map(|()| serde_json::Value::Null),
+        Write::Move { ids, folder } => api
+            .move_ciphers(token, ids, folder.as_deref())
+            .map(|()| serde_json::Value::Null),
+        Write::Favorite { items, favorite } => items
+            .iter()
+            .map(|(id, folder)| api.put_cipher_partial(token, id, folder.as_deref(), *favorite))
+            .collect::<Result<Vec<_>, _>>()
+            .map(serde_json::Value::Array),
     };
     let (not_done, done) = match write {
         Write::Trash { .. } => ("Not moved to the Trash", "moved to the Trash"),
+        Write::Move { .. } => ("Not moved", "moved"),
+        Write::Favorite { .. } => ("Not changed", "changed"),
         _ => ("Not saved", "saved"),
     };
     let mut result = send(&access.token);
@@ -3013,5 +3118,244 @@ pub(crate) fn forget_gone_folders() {
     }
     if editor().with_untracked(|e| e.open && e.draft.folder_id.as_ref().is_some_and(gone)) {
         editor().update(|e| e.draft.folder_id = None);
+    }
+}
+
+// Moving items to a folder, favorites.
+
+/// Whether items may be moved or their favorite changed now: the vault
+/// shown, and nothing else open that holds them as they are (the editor's
+/// draft has the item's folder, favorite and revision; a trash question;
+/// a folder being named or deleted), nor another change on its way.
+pub(crate) fn can_change() -> bool {
+    ui().with_untracked(|u| u.page) == Page::Vault
+        && !editor().with_untracked(|e| e.open)
+        && trash().with_untracked(|t| t.ids.is_empty())
+        && folder_edit().with_untracked(|f| f.task == FolderTask::Nothing)
+        && reprompt().with_untracked(|r| r.asking.is_none())
+        && !STORE.with(|s| s.borrow().changing)
+}
+
+/// The items a drag of the row with `id` carries: the chosen ones when it
+/// is one of them, else that one alone.
+pub(crate) fn dragged_items(id: &str) -> Vec<String> {
+    let marked = list_state().with_untracked(|l| l.marked.clone());
+    if marked.iter().any(|m| m == id) {
+        marked
+    } else {
+        vec![id.to_owned()]
+    }
+}
+
+/// Moves the items into folder `folder` (`None`: No folder), those not
+/// already there, in the background.
+pub(crate) fn move_items(ids: &[String], folder: Option<String>) {
+    if !can_change() {
+        return;
+    }
+    if let Some(f) = &folder
+        && folder_name(f).is_none()
+    {
+        return;
+    }
+    let ids: Vec<String> = ids
+        .iter()
+        .filter(|id| entry(id).is_some_and(|e| e.folder_id != folder))
+        .cloned()
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let name = match &folder {
+        Some(f) => format!("\u{201c}{}\u{201d}", folder_name(f).unwrap_or_default()),
+        None => "No folder".to_owned(),
+    };
+    let done = if ids.len() == 1 {
+        format!("Moved to {name}.")
+    } else {
+        format!("Moved {} items to {name}.", ids.len())
+    };
+    let changes = ids
+        .iter()
+        .map(|id| {
+            let value = folder.clone().map_or(serde_json::Value::Null, Into::into);
+            (id.clone(), vec![("folderId", value)])
+        })
+        .collect();
+    change(Write::Move { ids, folder }, changes, done);
+}
+
+/// Makes the items favorites, or no longer (`favorite`), those not
+/// already so, in the background. Each keeps its folder.
+pub(crate) fn set_favorite(ids: &[String], favorite: bool) {
+    if !can_change() {
+        return;
+    }
+    let items: Vec<(String, Option<String>)> = ids
+        .iter()
+        .filter_map(|id| entry(id))
+        .filter(|e| e.favorite != favorite)
+        .map(|e| (e.id, e.folder_id))
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let n = items.len();
+    let done = match (favorite, n) {
+        (true, 1) => "Added to Favorites.".to_owned(),
+        (true, n) => format!("Added {n} items to Favorites."),
+        (false, 1) => "Removed from Favorites.".to_owned(),
+        (false, n) => format!("Removed {n} items from Favorites."),
+    };
+    let changes = items
+        .iter()
+        .map(|(id, _)| {
+            (
+                id.clone(),
+                vec![("favorite", serde_json::Value::Bool(favorite))],
+            )
+        })
+        .collect();
+    change(Write::Favorite { items, favorite }, changes, done);
+}
+
+/// The details' star: the chosen items, or the selected one, become
+/// favorites; when all already are, they no longer are.
+pub(crate) fn toggle_favorite() {
+    let l = list_state().with_untracked(|l| l.clone());
+    let ids = if l.marked.is_empty() {
+        list(&l.category, &l.query)
+            .get(l.selected)
+            .map(|e| vec![e.id.clone()])
+            .unwrap_or_default()
+    } else {
+        l.marked
+    };
+    let all = !ids.is_empty() && ids.iter().all(|id| entry(id).is_some_and(|e| e.favorite));
+    set_favorite(&ids, !all);
+}
+
+/// Whether the chosen items, or the selected one, are all favorites.
+pub(crate) fn chosen_favorite(marked: &[String], selected: Option<&str>) -> bool {
+    let ids: Vec<&str> = if marked.is_empty() {
+        selected.into_iter().collect()
+    } else {
+        marked.iter().map(String::as_str).collect()
+    };
+    !ids.is_empty() && ids.iter().all(|id| entry(id).is_some_and(|e| e.favorite))
+}
+
+/// Sends a move or a favorite change; once the server took it, `changes`
+/// go into the vault and the sealed copy, and a sync follows (the server
+/// skips without a word what the account may not change, and each item's
+/// revision moves on).
+fn change(
+    write: Write,
+    changes: Vec<(String, Vec<(&'static str, serde_json::Value)>)>,
+    done: String,
+) {
+    STORE.with(|s| s.borrow_mut().changing = true);
+    let (cfg, _, account) = current_account();
+    let (generation, access) = STORE.with(|s| {
+        let s = s.borrow();
+        (s.sync_gen, s.access.clone())
+    });
+    on_root(move || {
+        spawn(async move {
+            let sent = blocking(move || send_write(&cfg, &account, access, &write)).await;
+            STORE.with(|s| s.borrow_mut().changing = false);
+            if !(STORE.with(|s| s.borrow().sync_gen == generation)
+                && ui().with_untracked(|u| u.page) == Page::Vault)
+            {
+                // Locked or signed out meanwhile: the next sync shows it.
+                return;
+            }
+            let (access, result) = match sent {
+                Ok(r) => r,
+                Err(_) => (None, Err(("Stopped unexpectedly.".to_owned(), true))),
+            };
+            STORE.with(|s| s.borrow_mut().access = access);
+            match result {
+                Ok(reply) => changed(&changes, &reply, &done),
+                Err((why, _)) => {
+                    notify(&why);
+                    // Some may have changed anyway (a network failure, a
+                    // later request refused): ask.
+                    start_sync(SyncKind::Full);
+                }
+            }
+        });
+    });
+}
+
+/// The server took a move or a favorite change.
+fn changed(
+    changes: &[(String, Vec<(&'static str, serde_json::Value)>)],
+    reply: &serde_json::Value,
+    done: &str,
+) {
+    // A favorite's answers are the items: their new revision dates.
+    let mut changes = changes.to_vec();
+    if let Some(items) = reply.as_array() {
+        for item in items {
+            let (Some(id), Some(rev)) = (
+                item.get("id").and_then(|i| i.as_str()),
+                item.get("revisionDate").filter(|r| r.is_string()),
+            ) else {
+                continue;
+            };
+            if let Some((_, fields)) = changes.iter_mut().find(|(i, _)| i == id) {
+                fields.push(("revisionDate", rev.clone()));
+            }
+        }
+    }
+    // The selected item stays selected where the list now puts it.
+    let selected_id = list_state().with_untracked(|l| {
+        list(&l.category, &l.query)
+            .get(l.selected)
+            .map(|e| e.id.clone())
+    });
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.writes += 1;
+        let (Some(vault), Some(offline)) = (s.vault.as_ref(), s.offline.as_ref()) else {
+            return;
+        };
+        if let Ok((vault, offline)) = offline.with_fields(vault, &changes) {
+            s.vault = Some(vault);
+            s.offline = Some(offline);
+        }
+    });
+    save_sealed();
+    batch(|| {
+        list_state().update(|l| {
+            let shown = list(&l.category, &l.query);
+            l.marked.retain(|m| shown.iter().any(|e| e.id == *m));
+            if l.marked.len() < 2 {
+                l.marked.clear();
+            }
+            l.selected = selected_id
+                .as_ref()
+                .and_then(|id| shown.iter().position(|e| e.id == *id))
+                .unwrap_or(l.selected)
+                .min(shown.len().saturating_sub(1));
+        });
+        ui().update(|u| u.version += 1);
+        notify(done);
+    });
+    start_sync(SyncKind::Full);
+}
+
+/// Saves the sealed copy of the vault as it is now.
+fn save_sealed() {
+    let cfg = app_config();
+    let email = draft().with_untracked(|d| d.email.clone());
+    if let Some(cache) = STORE.with(|s| {
+        s.borrow()
+            .offline
+            .as_ref()
+            .map(|o| o.to_cache(cfg.server, &email))
+    }) {
+        let _ = cfg.config.save_cache(&cache);
     }
 }

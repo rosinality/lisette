@@ -443,3 +443,31 @@ fn folders_are_added_renamed_and_deleted_in_the_sealed_copy() {
     assert_eq!(names(&again), ["Travel"]);
     assert_eq!(again.entries()[0].folder_id, None);
 }
+
+#[test]
+fn moved_and_favorited_items_stay_so_in_the_sealed_copy() {
+    let w = World::new();
+    let offline = w.offline(vec![w.full_item(0)]);
+    let vault = offline.unlock(&password()).unwrap();
+    let id = vault.entries()[0].id.clone();
+    assert_eq!(vault.entries()[0].folder_id.as_deref(), Some("work"));
+    let changes = vec![(
+        id.clone(),
+        vec![
+            ("folderId", serde_json::Value::Null),
+            ("favorite", json!(true)),
+        ],
+    )];
+    let (vault, offline) = offline.with_fields(&vault, &changes).unwrap();
+    let e = &vault.entries()[0];
+    assert_eq!((e.folder_id.as_deref(), e.favorite), (None, true));
+    // The rest of it as it was.
+    assert_eq!(e.name, "Mail");
+    let again = offline.unlock(&password()).unwrap();
+    let e = &again.entries()[0];
+    assert_eq!((e.folder_id.as_deref(), e.favorite), (None, true));
+    // An id it does not hold changes nothing.
+    let none = vec![("nope".to_owned(), vec![("favorite", json!(false))])];
+    let (vault, _) = offline.with_fields(&again, &none).unwrap();
+    assert!(vault.entries()[0].favorite);
+}

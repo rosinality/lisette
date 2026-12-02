@@ -379,6 +379,31 @@ impl Offline {
         })
     }
 
+    /// Sets fields of the items with these ids (`changes`: an id and its
+    /// fields' new values), as the server did on a move or a favorite: the
+    /// rest of each item stays as it was. Ids it does not hold are ignored.
+    pub fn with_fields(
+        &self,
+        current: &Vault,
+        changes: &[(String, Vec<(&str, serde_json::Value)>)],
+    ) -> Result<(Vault, Offline), ResyncError> {
+        self.with_ciphers(current, |ciphers| {
+            for c in ciphers.iter_mut() {
+                let Some(id) = c.get("id").and_then(|i| i.as_str()).map(str::to_owned) else {
+                    continue;
+                };
+                let (Some((_, fields)), Some(o)) =
+                    (changes.iter().find(|(i, _)| *i == id), c.as_object_mut())
+                else {
+                    continue;
+                };
+                for (name, value) in fields {
+                    o.insert((*name).to_owned(), value.clone());
+                }
+            }
+        })
+    }
+
     /// Takes a folder the server saved (its answer to a create or rename:
     /// `id`, `name`, `revisionDate`) into the vault and the sealed copy.
     pub fn with_folder(

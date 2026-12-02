@@ -24,6 +24,8 @@ pub(crate) mod color {
     pub const ON_ACCENT: AdaptiveColor = AdaptiveColor::rgb(0xFFFFFF, 0x1D1C1F);
     pub const SELECTED: AdaptiveColor = AdaptiveColor::rgb(0xF3E1EA, 0x3B2733);
     pub const HOVER: AdaptiveColor = AdaptiveColor::rgb(0xEDEAEC, 0x2B2A2E);
+    /// A sidebar row something dragged would land on.
+    pub const DROP: AdaptiveColor = AdaptiveColor::rgb(0xE9C6D7, 0x5A3349);
     pub const WARNING_BG: AdaptiveColor = AdaptiveColor::rgb(0xFBEAE7, 0x3A2522);
     pub const DANGER: AdaptiveColor = AdaptiveColor::rgb(0xC42B2B, 0xF07A73);
 }

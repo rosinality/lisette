@@ -144,6 +144,36 @@ impl Config {
         }
     }
 
+    /// The order the folders are shown in, by id (lisette's own: Bitwarden
+    /// keeps none, its apps sort folders by name). Empty: by name.
+    pub fn folder_order(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("folder-order"))
+            .map(|t| {
+                t.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Saves the order the folders are shown in.
+    pub fn save_folder_order(&self, ids: &[String]) -> Result<(), String> {
+        let mut text = ids.join("\n");
+        text.push('\n');
+        self.write("folder-order", &text)
+    }
+
+    /// Forgets the folders' order (sign-out).
+    pub fn remove_folder_order(&self) -> Result<(), String> {
+        match std::fs::remove_file(self.dir.join("folder-order")) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     /// Whether website icons show (on unless turned off).
     pub fn website_icons(&self) -> bool {
         std::fs::read_to_string(self.dir.join("website-icons")).map_or(true, |t| t.trim() != "off")

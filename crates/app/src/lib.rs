@@ -7,6 +7,7 @@
 pub mod biometrics;
 pub mod charlotte;
 pub mod clipboard;
+mod dnd;
 mod editor;
 mod focus;
 mod generator;
@@ -495,6 +496,7 @@ fn vault_page() -> impl IntoElement {
         .flex_row()
         .child(list_keys)
         .child(trash_keys)
+        .child(dnd::drag_overlay())
         .child(sidebar())
         .child(
             view()
@@ -903,7 +905,15 @@ fn sidebar() -> impl IntoElement {
                         let c = item.category.clone();
                         let chosen = move || list_state().with(|l| l.category == c);
                         let pick = item.category.clone();
+                        let dropped = item.category.clone();
+                        let droppable = matches!(
+                            item.category,
+                            Category::Folder(_) | Category::NoFolder | Category::Favorites
+                        );
                         button()
+                            .when(droppable, |b| {
+                                b.element_ref(&dnd::zone(item.category.clone()))
+                            })
                             .on_press(move || {
                                 list_state().update(|l| {
                                     l.category = pick.clone();
@@ -921,7 +931,9 @@ fn sidebar() -> impl IntoElement {
                             .bg({
                                 let chosen = chosen.clone();
                                 move || {
-                                    if chosen() {
+                                    if dnd::targets(&dropped) {
+                                        color::DROP
+                                    } else if chosen() {
                                         color::SELECTED
                                     } else {
                                         color::SIDEBAR
@@ -962,6 +974,28 @@ fn sidebar() -> impl IntoElement {
         })))
 }
 
+/// The star that makes the selected item (or the chosen ones) a favorite,
+/// or no longer: filled in the accent while it is one.
+fn favorite_button(test: &'static str, favorite: impl Fn() -> bool + 'static) -> impl IntoElement {
+    button()
+        .on_press(state::toggle_favorite)
+        .test_id(test)
+        .items_center()
+        .justify_center()
+        .w(px(28.0))
+        .h(px(28.0))
+        .rounded(px(6.0))
+        .hover(|s| s.bg(color::HOVER))
+        .active(|s| s.opacity(0.6))
+        .child(look::icon(Icon::Star, 16.0, move || {
+            if favorite() {
+                color::ACCENT
+            } else {
+                color::MUTED
+            }
+        }))
+}
+
 fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl IntoElement {
     let entry = computed(move || rows.with(|r| r.get(at.index()).cloned()));
     let is_selected = move || {
@@ -974,77 +1008,78 @@ fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl Into
         })
     };
     // A view, not a button: its press says which modifier keys are held.
-    view()
-        .on_press(move |e: &PressEvent| {
-            state::press_row(at.index(), e.modifiers.cmd, e.modifiers.shift)
+    dnd::draggable(view(), move || {
+        entry.with_untracked(|e| {
+            e.as_ref()
+                .map(|e| dnd::What::Items(state::dragged_items(&e.id)))
         })
-        // By item: the list keeps a row per item as rows move.
-        .test_id(static_id(format!(
-            "row-{}",
-            entry.with_untracked(|e| e.as_ref().map(|e| e.id.clone()).unwrap_or_default())
-        )))
-        .px_2()
-        .py(px(1.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .px_2()
-                .py_2()
-                .rounded(px(8.0))
-                .bg(move || {
-                    if is_selected() {
-                        color::SELECTED
-                    } else {
-                        color::LIST
-                    }
+    })
+    .on_press(move |e: &PressEvent| {
+        state::press_row(at.index(), e.modifiers.cmd, e.modifiers.shift)
+    })
+    // By item: the list keeps a row per item as rows move.
+    .test_id(static_id(format!(
+        "row-{}",
+        entry.with_untracked(|e| e.as_ref().map(|e| e.id.clone()).unwrap_or_default())
+    )))
+    .px_2()
+    .py(px(1.0))
+    .child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_2()
+            .py_2()
+            .rounded(px(8.0))
+            .bg(move || {
+                if is_selected() {
+                    color::SELECTED
+                } else {
+                    color::LIST
+                }
+            })
+            .child(dynamic(move || {
+                entry.with(|e| match e {
+                    Some(e) => look::tile(e.kind, &e.name, e.host.as_deref(), 32.0).into_element(),
+                    None => view().into_element(),
                 })
-                .child(dynamic(move || {
-                    entry.with(|e| match e {
-                        Some(e) => {
-                            look::tile(e.kind, &e.name, e.host.as_deref(), 32.0).into_element()
-                        }
-                        None => view().into_element(),
-                    })
-                }))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(
-                            text(move || {
-                                entry.with(|e| {
-                                    e.as_ref().map(|e| e.name.clone()).unwrap_or_default()
-                                })
+            }))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(
+                        text(move || {
+                            entry.with(|e| e.as_ref().map(|e| e.name.clone()).unwrap_or_default())
+                        })
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color::TEXT)
+                        .truncate(),
+                    )
+                    .child(
+                        text(move || {
+                            entry.with(|e| {
+                                e.as_ref()
+                                    .map(|e| {
+                                        e.username
+                                            .clone()
+                                            .or_else(|| e.host.clone())
+                                            .unwrap_or_else(|| e.kind.label().to_owned())
+                                    })
+                                    .unwrap_or_default()
                             })
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(color::TEXT)
-                            .truncate(),
-                        )
-                        .child(
-                            text(move || {
-                                entry.with(|e| {
-                                    e.as_ref()
-                                        .map(|e| {
-                                            e.username
-                                                .clone()
-                                                .or_else(|| e.host.clone())
-                                                .unwrap_or_else(|| e.kind.label().to_owned())
-                                        })
-                                        .unwrap_or_default()
-                                })
-                            })
-                            .text_sm()
-                            .text_color(color::MUTED)
-                            .truncate(),
-                        ),
-                )
-                .child(when(
-                    move || entry.with(|e| e.as_ref().is_some_and(|e| e.favorite)),
-                    || look::icon(Icon::Star, 14.0, || color::ACCENT),
-                )),
-        )
+                        })
+                        .text_sm()
+                        .text_color(color::MUTED)
+                        .truncate(),
+                    ),
+            )
+            .child(when(
+                move || entry.with(|e| e.as_ref().is_some_and(|e| e.favorite)),
+                || look::icon(Icon::Star, 14.0, || color::ACCENT),
+            )),
+    )
 }
 
 /// In place of an item's password, code and notes while it asks for the
@@ -1142,14 +1177,23 @@ fn folder_row(id: String, row: impl Fn() -> nsh_base::ButtonElement + 'static) -
             },
             move || {
                 let id = menu_id.clone();
-                view()
+                let dragged = menu_id.clone();
+                dnd::draggable(view(), move || Some(dnd::What::Folder(dragged.clone())))
                     .child(row())
                     .on_context_menu(move |_: &ContextMenuEvent| {
                         let (rename, delete) = (id.clone(), id.clone());
+                        let (up, down) = (id.clone(), id.clone());
+                        let (at, n) = state::folder_place(&id).unwrap_or((0, 0));
                         // Its answer (the menu closed) is not needed.
                         drop(nsh_core::element::desktop::popup_menu(vec![
                             MenuItem::new("Rename…")
                                 .on_select(move || state::begin_rename_folder(&rename)),
+                            MenuItem::new("Move Up")
+                                .disabled(at == 0)
+                                .on_select(move || state::shift_folder(&up, -1)),
+                            MenuItem::new("Move Down")
+                                .disabled(at + 1 >= n)
+                                .on_select(move || state::shift_folder(&down, 1)),
                             MenuItem::new("Delete…")
                                 .on_select(move || state::ask_delete_folder(&delete)),
                         ]));
@@ -1348,6 +1392,18 @@ fn chosen_pane() -> impl IntoElement {
                             )
                             .test_id("trash-chosen"),
                         )
+                        .child(dynamic(|| {
+                            ui().with(|u| u.version);
+                            let all =
+                                list_state().with(|l| state::chosen_favorite(&l.marked, None));
+                            let label = if all {
+                                "Remove from Favorites"
+                            } else {
+                                "Add to Favorites"
+                            };
+                            look::secondary_icon(Icon::Star, label, state::toggle_favorite)
+                                .test_id("favorite-chosen")
+                        }))
                         .child(look::secondary("Select all", state::mark_all).test_id("mark-all"))
                         .child(
                             look::secondary("Clear selection", state::clear_marks)
@@ -1628,6 +1684,9 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                             .flex_row()
                             .items_center()
                             .gap_1()
+                            .child(favorite_button("favorite-item", move || {
+                                selected.with(|e| e.as_ref().is_some_and(|e| e.favorite))
+                            }))
                             .child(look::action(
                                 Icon::Trash,
                                 "trash-item",

@@ -111,6 +111,9 @@ pub struct Demo {
     pub mark: usize,
     /// Asks to move the chosen (or selected) items to the trash.
     pub trash: bool,
+    /// "new": a folder's name asked; "delete": deleting the first folder
+    /// asked.
+    pub folder: String,
 }
 
 /// Dev only: whether the demo shows the password history.
@@ -152,6 +155,12 @@ pub(crate) fn run_demo() {
             }
             if d.trash {
                 ask_trash_chosen();
+            }
+            let first = folders().first().map(|f| f.id.clone());
+            match (d.folder.as_str(), first) {
+                ("new", _) => begin_new_folder(),
+                ("delete", Some(id)) => ask_delete_folder(&id),
+                _ => {}
             }
             match d.open.as_str() {
                 "settings" => open_settings(),
@@ -582,6 +591,7 @@ pub(crate) fn sidebar() -> Vec<SidebarItem> {
                 heading = None;
             }
         }
+        // Always a "Folders" heading: it is where a folder is added.
         let mut heading = Some("Folders");
         for f in v.folders() {
             out.push(item(
@@ -591,9 +601,7 @@ pub(crate) fn sidebar() -> Vec<SidebarItem> {
             ));
             heading = None;
         }
-        if !v.folders().is_empty() {
-            out.push(item(Category::NoFolder, "No folder".into(), None));
-        }
+        out.push(item(Category::NoFolder, "No folder".into(), heading));
         let mut heading = Some("Collections");
         for c in v.collections() {
             out.push(item(
@@ -1425,6 +1433,7 @@ pub(crate) fn lock() {
     reprompt().set(Reprompt::default());
     list_state().set(ListState::default());
     cancel_trash();
+    folder_edit().set(FolderEdit::default());
     ui().update(|u| {
         u.sync_note = None;
         u.page = Page::Locked;
@@ -1449,6 +1458,7 @@ pub(crate) fn sign_out() {
     editor().set(Editor::default());
     reprompt().set(Reprompt::default());
     cancel_trash();
+    folder_edit().set(FolderEdit::default());
     // And the saved session, off the UI thread: the Keychain may prompt.
     let cfg = app_config();
     let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));
@@ -2259,6 +2269,19 @@ enum Write {
     Trash {
         ids: Vec<String>,
     },
+    /// Creates a folder (its name sealed).
+    FolderPost {
+        name: String,
+    },
+    /// Renames a folder.
+    FolderPut {
+        id: String,
+        name: String,
+    },
+    /// Deletes a folder; answered with `Null`.
+    FolderDelete {
+        id: String,
+    },
 }
 
 /// The network half of a save, off the UI thread: the access token in
@@ -2300,6 +2323,11 @@ fn send_write(
         Write::Post { body } => api.post_cipher(token, body),
         Write::Trash { ids } => api
             .trash_ciphers(token, ids)
+            .map(|()| serde_json::Value::Null),
+        Write::FolderPost { name } => api.post_folder(token, name),
+        Write::FolderPut { id, name } => api.put_folder(token, id, name),
+        Write::FolderDelete { id } => api
+            .delete_folder(token, id)
             .map(|()| serde_json::Value::Null),
     };
     let (not_done, done) = match write {
@@ -2755,4 +2783,217 @@ fn trashed(ids: &[String]) {
         });
     });
     start_sync(SyncKind::Full);
+}
+
+// Adding, renaming and deleting folders.
+
+/// What is being done to a folder in the sidebar.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub(crate) enum FolderTask {
+    #[default]
+    Nothing,
+    /// A new folder's name is being typed.
+    New,
+    /// The folder with this id is being renamed.
+    Rename(String),
+    /// Deleting the folder with this id is asked.
+    Delete(String),
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct FolderEdit {
+    pub task: FolderTask,
+    /// The name typed (a new folder, a rename).
+    pub name: String,
+    /// Waiting for the server.
+    pub working: bool,
+    pub error: Option<String>,
+}
+
+pub(crate) fn folder_edit() -> Signal<FolderEdit> {
+    global::<FolderEdit>()
+}
+
+fn begin_folder(task: FolderTask, name: String) {
+    if ui().with_untracked(|u| u.page) != Page::Vault || folder_edit().with_untracked(|f| f.working)
+    {
+        return;
+    }
+    folder_edit().set(FolderEdit {
+        task,
+        name,
+        working: false,
+        error: None,
+    });
+}
+
+pub(crate) fn begin_new_folder() {
+    begin_folder(FolderTask::New, String::new());
+}
+
+pub(crate) fn begin_rename_folder(id: &str) {
+    let name = folder_name(id).unwrap_or_default();
+    begin_folder(FolderTask::Rename(id.to_owned()), name);
+}
+
+pub(crate) fn ask_delete_folder(id: &str) {
+    begin_folder(FolderTask::Delete(id.to_owned()), String::new());
+}
+
+pub(crate) fn set_folder_name(text: &str) {
+    folder_edit().update(|f| f.name = text.to_owned());
+}
+
+pub(crate) fn cancel_folder() {
+    if folder_edit().with_untracked(|f| !f.working) {
+        folder_edit().set(FolderEdit::default());
+    }
+}
+
+/// How many items the folder holds.
+pub(crate) fn folder_count(id: &str) -> usize {
+    with_vault(|v| v.count(&Category::Folder(id.to_owned()))).unwrap_or(0)
+}
+
+/// Sends the folder's new name, or its deletion, in the background.
+pub(crate) fn submit_folder() {
+    let Some((task, name)) = folder_edit().with_untracked(|f| {
+        (!f.working && f.task != FolderTask::Nothing)
+            .then(|| (f.task.clone(), f.name.trim().to_owned()))
+    }) else {
+        return;
+    };
+    let write = match &task {
+        FolderTask::Nothing => return,
+        FolderTask::Delete(id) => Write::FolderDelete { id: id.clone() },
+        FolderTask::New | FolderTask::Rename(_) => {
+            if name.is_empty() {
+                folder_edit().update(|f| f.error = Some("Give the folder a name.".into()));
+                return;
+            }
+            if let FolderTask::Rename(id) = &task
+                && folder_name(id).as_deref() == Some(name.as_str())
+            {
+                // Unchanged: nothing to send.
+                folder_edit().set(FolderEdit::default());
+                return;
+            }
+            let sealed = match with_vault(|v| v.seal_folder_name(&name)) {
+                Some(Ok(n)) => n,
+                Some(Err(e)) => {
+                    folder_edit().update(|f| f.error = Some(e.to_string()));
+                    return;
+                }
+                None => return,
+            };
+            match &task {
+                FolderTask::Rename(id) => Write::FolderPut {
+                    id: id.clone(),
+                    name: sealed,
+                },
+                _ => Write::FolderPost { name: sealed },
+            }
+        }
+    };
+    folder_edit().update(|f| {
+        f.working = true;
+        f.error = None;
+    });
+    let (cfg, _, account) = current_account();
+    let (generation, access) = STORE.with(|s| {
+        let s = s.borrow();
+        (s.sync_gen, s.access.clone())
+    });
+    on_root(move || {
+        spawn(async move {
+            let sent = blocking(move || send_write(&cfg, &account, access, &write)).await;
+            if !(STORE.with(|s| s.borrow().sync_gen == generation)
+                && ui().with_untracked(|u| u.page) == Page::Vault)
+            {
+                return;
+            }
+            let (access, result) = match sent {
+                Ok(r) => r,
+                Err(_) => (None, Err(("Stopped unexpectedly.".to_owned(), true))),
+            };
+            STORE.with(|s| s.borrow_mut().access = access);
+            match result {
+                Ok(reply) => folder_done(&task, &reply),
+                Err((why, check)) => {
+                    folder_edit().update(|f| {
+                        f.working = false;
+                        f.error = Some(why);
+                    });
+                    if check {
+                        start_sync(SyncKind::Full);
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// The server took the change: into the vault and the sealed copy.
+fn folder_done(task: &FolderTask, reply: &serde_json::Value) {
+    let taken = STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.writes += 1;
+        let (Some(vault), Some(offline)) = (s.vault.as_ref(), s.offline.as_ref()) else {
+            return false;
+        };
+        let changed = match task {
+            FolderTask::Delete(id) => offline.without_folder(vault, id),
+            _ => offline.with_folder(vault, reply),
+        };
+        match changed {
+            Ok((vault, offline)) => {
+                s.vault = Some(vault);
+                s.offline = Some(offline);
+                true
+            }
+            Err(_) => false,
+        }
+    });
+    if taken {
+        let cfg = app_config();
+        let email = draft().with_untracked(|d| d.email.clone());
+        if let Some(cache) = STORE.with(|s| {
+            s.borrow()
+                .offline
+                .as_ref()
+                .map(|o| o.to_cache(cfg.server, &email))
+        }) {
+            let _ = cfg.config.save_cache(&cache);
+        }
+    }
+    let new_id = reply.get("id").and_then(|i| i.as_str()).map(str::to_owned);
+    batch(|| {
+        folder_edit().set(FolderEdit::default());
+        list_state().update(|l| match task {
+            // The new folder is shown, empty, ready for items.
+            FolderTask::New => {
+                if let Some(id) = new_id.clone() {
+                    l.category = Category::Folder(id);
+                    l.query.clear();
+                    l.selected = 0;
+                    l.marked.clear();
+                }
+            }
+            FolderTask::Delete(id) if l.category == Category::Folder(id.clone()) => {
+                l.category = Category::All;
+                l.selected = 0;
+                l.marked.clear();
+            }
+            _ => {}
+        });
+        ui().update(|u| u.version += 1);
+        notify(match task {
+            FolderTask::New => "Folder added.",
+            FolderTask::Rename(_) => "Folder renamed.",
+            _ => "Folder deleted; its items are in No folder.",
+        });
+    });
+    if !taken || matches!(task, FolderTask::Delete(_)) {
+        start_sync(SyncKind::Full);
+    }
 }

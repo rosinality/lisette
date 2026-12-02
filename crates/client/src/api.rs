@@ -469,6 +469,51 @@ impl Api {
     }
 }
 
+impl Api {
+    /// Creates a folder (`POST /folders`, its name encrypted with the user
+    /// key); the answer is the folder (`id`, `name`, `revisionDate`).
+    pub fn post_folder(&self, access_token: &str, name: &str) -> Result<Value, ApiError> {
+        let url = format!("{}/folders", self.endpoints.api);
+        let resp = self
+            .with_headers(self.agent.post(&url))
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send_json(serde_json::json!({ "name": name }));
+        write_answer(read(resp)?)
+    }
+
+    /// Renames a folder (`PUT /folders/{id}`); the answer is the folder.
+    pub fn put_folder(&self, access_token: &str, id: &str, name: &str) -> Result<Value, ApiError> {
+        let url = format!("{}/folders/{}", self.endpoints.api, plain_id(id)?);
+        let resp = self
+            .with_headers(self.agent.put(&url))
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send_json(serde_json::json!({ "name": name }));
+        write_answer(read(resp)?)
+    }
+
+    /// Deletes a folder (`DELETE /folders/{id}`); its items stay, in no
+    /// folder. The server answers with no body.
+    pub fn delete_folder(&self, access_token: &str, id: &str) -> Result<(), ApiError> {
+        let url = format!("{}/folders/{}", self.endpoints.api, plain_id(id)?);
+        let resp = self
+            .with_headers(self.agent.delete(&url))
+            .header("Authorization", format!("Bearer {access_token}"))
+            .call();
+        match read(resp)? {
+            (200..=299, _) => Ok(()),
+            (status, v) => Err(refusal(status, &v)),
+        }
+    }
+}
+
+/// An id that is safe in a path: letters, digits and hyphens.
+fn plain_id(id: &str) -> Result<&str, ApiError> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(ApiError::Protocol("id is not a plain id"));
+    }
+    Ok(id)
+}
+
 /// The most ids bitwarden.com takes in one bulk request.
 pub const BULK_MAX: usize = 500;
 

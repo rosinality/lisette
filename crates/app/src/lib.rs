@@ -450,8 +450,11 @@ fn vault_page() -> impl IntoElement {
     // Nor while moving to the trash is asked: Escape there cancels it, and
     // Return in its password field confirms.
     let trashing = computed(move || state::trash().with(|t| !t.ids.is_empty()));
+    // Nor while a folder is named or its deletion asked.
+    let foldering =
+        computed(move || state::folder_edit().with(|f| f.task != state::FolderTask::Nothing));
     let list_keys = when(
-        move || !editing.get() && !asking.get() && !trashing.get(),
+        move || !editing.get() && !asking.get() && !trashing.get() && !foldering.get(),
         move || {
             list_key_bindings(rows, selected);
             view()
@@ -847,68 +850,108 @@ fn sidebar() -> impl IntoElement {
             let mut col = view().gap(px(1.0)).px_2().pb_3();
             for item in items.get() {
                 if let Some(h) = item.heading {
+                    let folders = h == "Folders";
                     col = col.child(
-                        view().px_2().pt_4().pb_1().child(
-                            text(h)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color::FAINT),
-                        ),
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .px_2()
+                            .pt_4()
+                            .pb_1()
+                            .child(
+                                text(h)
+                                    .flex_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color::FAINT),
+                            )
+                            .child(when(
+                                move || folders,
+                                || {
+                                    button()
+                                        .on_press(state::begin_new_folder)
+                                        .test_id("new-folder")
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .rounded(px(5.0))
+                                        .hover(|s| s.bg(color::HOVER))
+                                        .child(look::icon(Icon::Plus, 14.0, || color::MUTED))
+                                },
+                            )),
                     );
+                    if folders {
+                        col = col.child(when(
+                            || state::folder_edit().with(|f| f.task == state::FolderTask::New),
+                            || folder_name_field("new-folder-name"),
+                        ));
+                    }
                 }
-                let c = item.category.clone();
-                let chosen = move || list_state().with(|l| l.category == c);
-                let pick = item.category.clone();
-                col = col.child(
-                    button()
-                        .on_press(move || {
-                            list_state().update(|l| {
-                                l.category = pick.clone();
-                                l.query.clear();
-                                l.selected = 0;
+                let folder = match &item.category {
+                    Category::Folder(id) => Some(id.clone()),
+                    _ => None,
+                };
+                let row = {
+                    let item = item.clone();
+                    move || {
+                        let c = item.category.clone();
+                        let chosen = move || list_state().with(|l| l.category == c);
+                        let pick = item.category.clone();
+                        button()
+                            .on_press(move || {
+                                list_state().update(|l| {
+                                    l.category = pick.clone();
+                                    l.query.clear();
+                                    l.selected = 0;
+                                })
                             })
-                        })
-                        .test_id(category_id(&item.category))
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .bg({
-                            let chosen = chosen.clone();
-                            move || {
-                                if chosen() {
-                                    color::SELECTED
-                                } else {
-                                    color::SIDEBAR
+                            .test_id(category_id(&item.category))
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg({
+                                let chosen = chosen.clone();
+                                move || {
+                                    if chosen() {
+                                        color::SELECTED
+                                    } else {
+                                        color::SIDEBAR
+                                    }
                                 }
-                            }
-                        })
-                        .hover(|s| s.bg(color::HOVER))
-                        .child(look::icon(category_icon(&item.category), 16.0, {
-                            let chosen = chosen.clone();
-                            move || {
-                                if chosen() {
-                                    color::ACCENT
-                                } else {
-                                    color::MUTED
+                            })
+                            .hover(|s| s.bg(color::HOVER))
+                            .child(look::icon(category_icon(&item.category), 16.0, {
+                                let chosen = chosen.clone();
+                                move || {
+                                    if chosen() {
+                                        color::ACCENT
+                                    } else {
+                                        color::MUTED
+                                    }
                                 }
-                            }
-                        }))
-                        .child(
-                            text(item.label.clone())
-                                .flex_1()
-                                .text_sm()
-                                .text_color(color::TEXT)
-                                .truncate(),
-                        )
-                        .child(
-                            text(item.count.to_string())
-                                .text_xs()
-                                .text_color(color::FAINT),
-                        ),
-                );
+                            }))
+                            .child(
+                                text(item.label.clone())
+                                    .flex_1()
+                                    .text_sm()
+                                    .text_color(color::TEXT)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(item.count.to_string())
+                                    .text_xs()
+                                    .text_color(color::FAINT),
+                            )
+                    }
+                };
+                col = match folder {
+                    Some(id) => col.child(folder_row(id, row)),
+                    None => col.child(row()),
+                };
             }
             col.into_element()
         })))
@@ -1070,6 +1113,171 @@ fn reprompt_box() -> impl IntoElement {
                     },
                 ))
         }))
+}
+
+/// A folder's line in the sidebar: a right click offers Rename and Delete;
+/// while renamed, a field in its place; while deleting is asked, the
+/// question under it.
+fn folder_row(id: String, row: impl Fn() -> nsh_base::ButtonElement + 'static) -> impl IntoElement {
+    let renaming = {
+        let id = id.clone();
+        move || state::folder_edit().with(|f| f.task == state::FolderTask::Rename(id.clone()))
+    };
+    let deleting = {
+        let id = id.clone();
+        move || state::folder_edit().with(|f| f.task == state::FolderTask::Delete(id.clone()))
+    };
+    let menu_id = id.clone();
+    let rename_test = static_id(format!("rename-folder-{id}"));
+    view()
+        .child(when(
+            {
+                let renaming = renaming.clone();
+                move || !renaming()
+            },
+            move || {
+                let id = menu_id.clone();
+                view()
+                    .child(row())
+                    .on_context_menu(move |_: &ContextMenuEvent| {
+                        let (rename, delete) = (id.clone(), id.clone());
+                        // Its answer (the menu closed) is not needed.
+                        drop(nsh_core::element::desktop::popup_menu(vec![
+                            MenuItem::new("Rename…")
+                                .on_select(move || state::begin_rename_folder(&rename)),
+                            MenuItem::new("Delete…")
+                                .on_select(move || state::ask_delete_folder(&delete)),
+                        ]));
+                    })
+            },
+        ))
+        .child(when(renaming, move || folder_name_field(rename_test)))
+        .child(when(deleting, move || folder_delete_box(id.clone())))
+}
+
+/// The field a new or renamed folder's name is typed in: Return saves,
+/// Escape stops.
+fn folder_name_field(test: &'static str) -> impl IntoElement {
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Always,
+            ..Default::default()
+        },
+        |_| state::cancel_folder(),
+    );
+    view()
+        .gap_1()
+        .py_1()
+        .child(
+            input()
+                .placeholder("Folder name".to_owned())
+                .test_id(test)
+                .auto_focus(true)
+                .px_2()
+                .py_1()
+                .text_sm()
+                .border_1()
+                .border_color(color::ACCENT)
+                .bg(color::CARD)
+                .rounded(px(6.0))
+                .text_color(color::TEXT)
+                .value(move || state::folder_edit().with(|f| f.name.clone()))
+                .on_change(|s: &str| state::set_folder_name(s))
+                .on_submit(|_: &str| state::submit_folder()),
+        )
+        .child(when(
+            move || state::folder_edit().with(|f| f.working),
+            || muted("Saving…"),
+        ))
+        .child(folder_error())
+}
+
+fn folder_error() -> impl IntoElement {
+    when(
+        move || state::folder_edit().with(|f| f.error.is_some()),
+        || {
+            text(move || state::folder_edit().with(|f| f.error.clone().unwrap_or_default()))
+                .test_id("folder-error")
+                .text_xs()
+                .text_color(color::DANGER)
+        },
+    )
+}
+
+/// Asks before deleting a folder; its items stay, in no folder.
+fn folder_delete_box(id: String) -> impl IntoElement {
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Always,
+            ..Default::default()
+        },
+        |_| state::cancel_folder(),
+    );
+    let name = state::folder_name(&id).unwrap_or_default();
+    let n = state::folder_count(&id);
+    let items = match n {
+        0 => "It is empty.".to_owned(),
+        1 => "Its item moves to No folder.".to_owned(),
+        n => format!("Its {n} items move to No folder."),
+    };
+    view()
+        .gap_2()
+        .mx_1()
+        .my_1()
+        .p_2()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::CARD)
+        .test_id("folder-delete-box")
+        .child(
+            text(format!("Delete \u{201c}{name}\u{201d}?"))
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color::TEXT),
+        )
+        .child(text(items).text_xs().text_color(color::MUTED))
+        .child(folder_error())
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(
+                    button()
+                        .on_press(state::submit_folder)
+                        .test_id("folder-delete-confirm")
+                        .px_3()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .bg(color::DANGER)
+                        .active(|s| s.opacity(0.75))
+                        .child(
+                            text(move || {
+                                if state::folder_edit().with(|f| f.working) {
+                                    "Deleting…"
+                                } else {
+                                    "Delete"
+                                }
+                            })
+                            .text_sm()
+                            .text_color(color::ON_ACCENT),
+                        ),
+                )
+                .child(
+                    button()
+                        .on_press(state::cancel_folder)
+                        .test_id("folder-cancel")
+                        .px_3()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(color::BORDER)
+                        .hover(|s| s.bg(color::HOVER))
+                        .child(text("Cancel").text_sm().text_color(color::TEXT)),
+                ),
+        )
 }
 
 /// The details pane while several items are chosen: how many, which, and
@@ -1577,6 +1785,37 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                     ))
                 });
 
+                // When the item was made and last changed.
+                let dates = view()
+                    .gap(px(2.0))
+                    .px_1()
+                    .child(
+                        text(move || {
+                            selected.with(|e| {
+                                e.as_ref()
+                                    .and_then(|e| e.created.as_deref())
+                                    .map(|d| format!("Created {}", state::local_time(d)))
+                                    .unwrap_or_default()
+                            })
+                        })
+                        .test_id("detail-created")
+                        .text_xs()
+                        .text_color(color::FAINT),
+                    )
+                    .child(
+                        text(move || {
+                            selected.with(|e| {
+                                e.as_ref()
+                                    .and_then(|e| e.revised.as_deref())
+                                    .map(|d| format!("Updated {}", state::local_time(d)))
+                                    .unwrap_or_default()
+                            })
+                        })
+                        .test_id("detail-updated")
+                        .text_xs()
+                        .text_color(color::FAINT),
+                    );
+
                 let history_card = when(secret(|e| e.history_count > 0), move || {
                     look::card()
                         .child(
@@ -1712,7 +1951,8 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                         .child(when(move || locked.get(), reprompt_box))
                         .child(website)
                         .child(notes_card)
-                        .child(history_card),
+                        .child(history_card)
+                        .child(dates),
                 )
             },
         ))

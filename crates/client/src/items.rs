@@ -111,6 +111,10 @@ pub struct Entry {
     /// Bitwarden's "Master password re-prompt": its secrets (password,
     /// code, notes) and editing need the master password again.
     pub reprompt: bool,
+    /// When it was made (ISO 8601), if the server says.
+    pub created: Option<String>,
+    /// When it last changed (ISO 8601), if the server says.
+    pub revised: Option<String>,
     lower: String,
     name_lower: String,
 }
@@ -354,6 +358,8 @@ impl Vault {
                         .and_then(|l| str_field(l, "passwordRevisionDate"))
                         .map(str::to_owned),
                     reprompt: item.get("reprompt").and_then(Value::as_u64) == Some(1),
+                    created: str_field(item, "creationDate").map(str::to_owned),
+                    revised: str_field(item, "revisionDate").map(str::to_owned),
                     lower,
                     name_lower,
                 }
@@ -373,6 +379,11 @@ impl Vault {
             folders,
             collections,
         }
+    }
+
+    /// A folder's name as the server stores it: encrypted with the user key.
+    pub fn seal_folder_name(&self, name: &str) -> Result<String, Error> {
+        Ok(EncString::encrypt(name.as_bytes(), &self.keys.user)?.to_string())
     }
 
     /// The folders, by name.

@@ -413,3 +413,33 @@ fn trashed_items_leave_the_vault_and_the_sealed_copy() {
     let ids: Vec<&str> = again.entries().iter().map(|e| e.id.as_str()).collect();
     assert_eq!(ids, ["other"]);
 }
+
+#[test]
+fn folders_are_added_renamed_and_deleted_in_the_sealed_copy() {
+    let w = World::new();
+    // `full` is in the folder "work" (World's sync has it).
+    let offline = w.offline(vec![w.full_item(0)]);
+    let vault = offline.unlock(&password()).unwrap();
+    let names = |v: &lisette_client::items::Vault| -> Vec<String> {
+        v.folders().iter().map(|f| f.name.clone()).collect()
+    };
+    assert_eq!(names(&vault), ["Work"]);
+
+    let sealed = vault.seal_folder_name("Travel").unwrap();
+    assert!(!sealed.contains("Travel"));
+    let reply = json!({ "object": "folder", "id": "trip", "name": sealed,
+                        "revisionDate": "2026-12-02T10:00:00.000Z" });
+    let (vault, offline) = offline.with_folder(&vault, &reply).unwrap();
+    assert_eq!(names(&vault), ["Travel", "Work"]);
+
+    let renamed = json!({ "id": "work", "name": vault.seal_folder_name("Office").unwrap() });
+    let (vault, offline) = offline.with_folder(&vault, &renamed).unwrap();
+    assert_eq!(names(&vault), ["Office", "Travel"]);
+
+    let (vault, offline) = offline.without_folder(&vault, "work").unwrap();
+    assert_eq!(names(&vault), ["Travel"]);
+    assert_eq!(vault.entries()[0].folder_id, None, "its item: no folder");
+    let again = offline.unlock(&password()).unwrap();
+    assert_eq!(names(&again), ["Travel"]);
+    assert_eq!(again.entries()[0].folder_id, None);
+}

@@ -379,12 +379,91 @@ impl Offline {
         })
     }
 
+    /// Takes a folder the server saved (its answer to a create or rename:
+    /// `id`, `name`, `revisionDate`) into the vault and the sealed copy.
+    pub fn with_folder(
+        &self,
+        current: &Vault,
+        folder: &serde_json::Value,
+    ) -> Result<(Vault, Offline), ResyncError> {
+        let id = folder.get("id").and_then(|i| i.as_str()).unwrap_or("");
+        if id.is_empty() {
+            return Err(ResyncError::Undecryptable("saved folder has no id"));
+        }
+        self.with_sync(current, |sync| {
+            let Some(o) = sync.as_object_mut() else {
+                return;
+            };
+            let folders = o
+                .entry("folders")
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+            if !folders.is_array() {
+                *folders = serde_json::Value::Array(Vec::new());
+            }
+            let list = folders.as_array_mut().expect("an array");
+            let entry = serde_json::json!({
+                "id": id,
+                "name": folder.get("name").cloned().unwrap_or_default(),
+                "revisionDate": folder.get("revisionDate").cloned().unwrap_or_default(),
+            });
+            match list
+                .iter_mut()
+                .find(|f| f.get("id").and_then(|i| i.as_str()) == Some(id))
+            {
+                Some(f) => *f = entry,
+                None => list.push(entry),
+            }
+        })
+    }
+
+    /// Takes a deleted folder out of the vault and the sealed copy: its
+    /// items stay, in no folder, as the server keeps them.
+    pub fn without_folder(
+        &self,
+        current: &Vault,
+        id: &str,
+    ) -> Result<(Vault, Offline), ResyncError> {
+        self.with_sync(current, |sync| {
+            if let Some(list) = sync.get_mut("folders").and_then(|f| f.as_array_mut()) {
+                list.retain(|f| f.get("id").and_then(|i| i.as_str()) != Some(id));
+            }
+            if let Some(ciphers) = sync.get_mut("ciphers").and_then(|c| c.as_array_mut()) {
+                for c in ciphers {
+                    if c.get("folderId").and_then(|f| f.as_str()) == Some(id) {
+                        c["folderId"] = serde_json::Value::Null;
+                    }
+                }
+            }
+        })
+    }
+
     /// Opens the sealed vault with the user key of `current`, changes its
     /// items, and checks and seals the result as [`Offline::resync`] does.
     fn with_ciphers(
         &self,
         current: &Vault,
         change: impl FnOnce(&mut Vec<serde_json::Value>),
+    ) -> Result<(Vault, Offline), ResyncError> {
+        let mut missing = false;
+        let result = self.with_sync(current, |sync| {
+            match sync.get_mut("ciphers").and_then(|c| c.as_array_mut()) {
+                Some(ciphers) => change(ciphers),
+                None => missing = true,
+            }
+        })?;
+        if missing {
+            return Err(ResyncError::Undecryptable("no items"));
+        }
+        Ok(result)
+    }
+
+    /// Opens the sealed vault with the user key of `current`, changes it
+    /// (the sync's JSON), and checks and seals the result as
+    /// [`Offline::resync`] does.
+    fn with_sync(
+        &self,
+        current: &Vault,
+        change: impl FnOnce(&mut serde_json::Value),
     ) -> Result<(Vault, Offline), ResyncError> {
         let json = self
             .vault
@@ -393,11 +472,7 @@ impl Offline {
         let mut sync: serde_json::Value = serde_json::from_slice(&json)
             .map_err(|_| ResyncError::Undecryptable("sealed vault"))?;
         drop(json);
-        let ciphers = sync
-            .get_mut("ciphers")
-            .and_then(|c| c.as_array_mut())
-            .ok_or(ResyncError::Undecryptable("no items"))?;
-        change(ciphers);
+        change(&mut sync);
         // A save is not a sync: the vault is as old as the last sync.
         let (vault, mut offline) = self.resync(current, &sync)?;
         offline.synced_at = self.synced_at;

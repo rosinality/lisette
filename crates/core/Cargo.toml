@@ -22,6 +22,9 @@ sha2 = "0.10"
 # 0.7.0-rc: generate, import (with a passphrase), public key and fingerprint.
 ssh-key = { version = "=0.6.7", default-features = false, features = ["std", "ed25519", "rsa", "p256", "p384", "p521", "encryption", "getrandom"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+# The SSH agent protocol's wire format and signing (as ssh-key uses them).
+ssh-encoding = { version = "=0.2.0", features = ["alloc"] }
+signature = "2"
 # PKCS#8 Ed25519 keys, for importing them.
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "pkcs8", "pem"] }
 thiserror = "2"

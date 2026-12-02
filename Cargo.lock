@@ -1626,6 +1626,8 @@ dependencies = [
  "rsa",
  "sha1",
  "sha2",
+ "signature",
+ "ssh-encoding",
  "ssh-key",
  "thiserror",
  "zeroize",

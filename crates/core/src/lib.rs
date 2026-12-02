@@ -26,6 +26,7 @@ pub mod generator;
 pub mod kdf;
 pub mod keys;
 pub mod rsa_key;
+pub mod ssh_agent;
 pub mod ssh_key;
 pub mod totp;
 pub mod unlock;

@@ -175,6 +175,13 @@ fn main() -> impl std::process::Termination {
     cfg.clipboard = Clipboard::memory();
     cfg.tokens = TokenStore::memory();
     cfg.website_icons = true;
+    // The SSH agent on, on a short socket path of its own.
+    if env("SHOT_AGENT").is_some() {
+        cfg.ssh_agent = true;
+        cfg.ssh_agent_socket =
+            std::path::PathBuf::from(format!("/tmp/lz-shots-{}/agent.sock", std::process::id()));
+        let _ = cfg.config.save_ssh_agent(true);
+    }
     if env("SHOT_TOUCH_ID").is_some() {
         cfg.biometrics = lisette_app::biometrics::Biometrics::fake();
     }
@@ -196,6 +203,7 @@ fn main() -> impl std::process::Termination {
         trash: env("SHOT_TRASH").is_some(),
         folder: env("SHOT_FOLDER").unwrap_or_default(),
         drag: env("SHOT_DRAG").unwrap_or_default(),
+        agent_ask: env("SHOT_AGENT").as_deref() == Some("ask"),
     });
     configure(cfg);
     if let Some(req) = std::env::var_os("LISETTE_SHOT_REQ") {

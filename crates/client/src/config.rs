@@ -304,6 +304,38 @@ impl Config {
         self.write("touch-id", &text)
     }
 
+    /// Whether lisette's SSH agent listens (off unless turned on).
+    pub fn ssh_agent(&self) -> bool {
+        std::fs::read_to_string(self.dir.join("ssh-agent")).is_ok_and(|t| t.trim() == "on")
+    }
+
+    /// Turns the SSH agent on or off.
+    pub fn save_ssh_agent(&self, on: bool) -> Result<(), String> {
+        self.flag("ssh-agent", on)
+    }
+
+    /// Whether an SSH key's use, once allowed for an app, is not asked
+    /// again until lisette locks (off: asked every time).
+    pub fn ssh_agent_remember(&self) -> bool {
+        std::fs::read_to_string(self.dir.join("ssh-agent-remember")).is_ok_and(|t| t.trim() == "on")
+    }
+
+    /// Chooses whether an allowed use is remembered until lisette locks.
+    pub fn save_ssh_agent_remember(&self, on: bool) -> Result<(), String> {
+        self.flag("ssh-agent-remember", on)
+    }
+
+    /// Writes "on" to `name`, or removes it.
+    fn flag(&self, name: &str, on: bool) -> Result<(), String> {
+        if on {
+            return self.write(name, "on\n");
+        }
+        match std::fs::remove_file(self.dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether lisette's rows are offered to Charlotte (off unless turned on).
     pub fn charlotte(&self) -> bool {
         std::fs::read_to_string(self.dir.join("charlotte")).is_ok_and(|t| t.trim() == "on")

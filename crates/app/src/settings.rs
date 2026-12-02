@@ -26,52 +26,55 @@ pub(crate) fn settings_window() -> impl IntoElement {
             }
         })
         .content(|| {
-            view()
-                .flex_1()
-                .p_4()
-                .gap_3()
-                .bg(color::BACKGROUND)
-                .child(text("Quick access shortcut").text_color(color::TEXT))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            text(move || {
-                                settings().with(|s| {
-                                    if s.recording {
-                                        "Press the keys, or type them and press Return".to_owned()
-                                    } else {
-                                        s.shortcut
-                                            .as_deref()
-                                            .map(state::shortcut_label)
-                                            .unwrap_or_else(|| "None".to_owned())
-                                    }
+            // Scrolls: the sections are taller than the window.
+            scroll().flex_1().bg(color::BACKGROUND).child(
+                view()
+                    .p_4()
+                    .gap_3()
+                    .child(text("Quick access shortcut").text_color(color::TEXT))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                text(move || {
+                                    settings().with(|s| {
+                                        if s.recording {
+                                            "Press the keys, or type them and press Return"
+                                                .to_owned()
+                                        } else {
+                                            s.shortcut
+                                                .as_deref()
+                                                .map(state::shortcut_label)
+                                                .unwrap_or_else(|| "None".to_owned())
+                                        }
+                                    })
                                 })
-                            })
-                            .test_id("shortcut")
-                            .flex_1()
-                            .text_color(color::TEXT),
-                        )
-                        .child(recorder())
-                        .child(when(
-                            move || settings().with(|s| s.shortcut.is_some() && !s.recording),
-                            || small("Clear", "clear-shortcut", || state::set_shortcut(None)),
-                        )),
-                )
-                .child(
-                    text(move || settings().with(|s| s.note.clone().unwrap_or_default()))
-                        .test_id("shortcut-note")
-                        .text_color(color::MUTED),
-                )
-                .child(
-                    text("It opens quick access from any app. Use Command, Control or Option.")
-                        .text_color(color::MUTED),
-                )
-                .child(auto_lock_section())
-                .child(icons_section())
-                .child(charlotte_section())
+                                .test_id("shortcut")
+                                .flex_1()
+                                .text_color(color::TEXT),
+                            )
+                            .child(recorder())
+                            .child(when(
+                                move || settings().with(|s| s.shortcut.is_some() && !s.recording),
+                                || small("Clear", "clear-shortcut", || state::set_shortcut(None)),
+                            )),
+                    )
+                    .child(
+                        text(move || settings().with(|s| s.note.clone().unwrap_or_default()))
+                            .test_id("shortcut-note")
+                            .text_color(color::MUTED),
+                    )
+                    .child(
+                        text("It opens quick access from any app. Use Command, Control or Option.")
+                            .text_color(color::MUTED),
+                    )
+                    .child(auto_lock_section())
+                    .child(icons_section())
+                    .child(charlotte_section())
+                    .child(agent_section()),
+            )
         })
 }
 
@@ -309,4 +312,155 @@ fn charlotte_section() -> impl IntoElement {
             )
             .text_color(color::MUTED),
         )
+}
+
+/// The SSH agent: off unless turned on; where it listens and the lines
+/// that point OpenSSH at it, to copy (lisette never edits ~/.ssh/config).
+fn agent_section() -> impl IntoElement {
+    let on = move || {
+        settings().with(|s| s.version);
+        crate::agent::enabled()
+    };
+    let remembers = move || {
+        settings().with(|s| s.version);
+        crate::agent::remembers()
+    };
+    let path = crate::agent::socket_path().to_string_lossy().into_owned();
+    // The path has a space ("Application Support"): quoted, and with ~
+    // where it is under the home folder (ssh expands it).
+    let home = std::env::var("HOME").unwrap_or_default();
+    let short = match path.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => path.clone(),
+    };
+    let config_line = format!("IdentityAgent \"{short}\"");
+    let export_line = format!("export SSH_AUTH_SOCK=\"{path}\"");
+    let line = |label: &'static str, value: String, test: &'static str| {
+        let copied = value.clone();
+        view()
+            .gap_1()
+            .child(text(label).text_xs().text_color(color::MUTED))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        text(value)
+                            .test_id(test)
+                            .flex_1()
+                            .font_family("monospace")
+                            .text_sm()
+                            .text_color(color::TEXT),
+                    )
+                    .child(small(
+                        "Copy",
+                        static_test(format!("{test}-copy")),
+                        move || {
+                            state::copy_value(
+                                "Line",
+                                zeroize::Zeroizing::new(copied.clone()),
+                                false,
+                            )
+                        },
+                    )),
+            )
+    };
+    view()
+        .gap_2()
+        .pt_3()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(text("SSH agent").flex_1().text_color(color::TEXT))
+                .child(
+                    button()
+                        .on_press(move || crate::agent::set_enabled(!on()))
+                        .test_id("agent-toggle")
+                        .px_3()
+                        .py_1()
+                        .rounded(px(7.0))
+                        .border_1()
+                        .border_color(color::BORDER)
+                        .bg(move || if on() { color::SELECTED } else { color::CARD })
+                        .child(
+                            text(move || if on() { "On" } else { "Off" }).text_color(color::TEXT),
+                        ),
+                ),
+        )
+        .child(
+            text(move || {
+                settings()
+                    .with(|s| s.ssh_agent_note.clone())
+                    .unwrap_or_else(|| {
+                        if on() {
+                            "On.".to_owned()
+                        } else {
+                            "Off.".to_owned()
+                        }
+                    })
+            })
+            .test_id("agent-note")
+            .text_color(color::MUTED),
+        )
+        .child(
+            text(
+                "ssh, git and other OpenSSH tools can then sign with your SSH key items, \
+                 the private keys never written to disk. Every use is approved (Touch ID, \
+                 or here). Items that ask for the master password are not offered.",
+            )
+            .text_color(color::MUTED),
+        )
+        .child(when(on, move || {
+            view()
+                .gap_2()
+                .child(line(
+                    "In ~/.ssh/config, under Host *:",
+                    config_line.clone(),
+                    "agent-config-line",
+                ))
+                .child(line(
+                    "Or in your shell's profile:",
+                    export_line.clone(),
+                    "agent-export-line",
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text("Ask once per key and app, until lisette locks")
+                                .flex_1()
+                                .text_color(color::TEXT),
+                        )
+                        .child(
+                            button()
+                                .on_press(move || crate::agent::set_remember(!remembers()))
+                                .test_id("agent-remember")
+                                .px_3()
+                                .py_1()
+                                .rounded(px(7.0))
+                                .border_1()
+                                .border_color(color::BORDER)
+                                .bg(move || {
+                                    if remembers() {
+                                        color::SELECTED
+                                    } else {
+                                        color::CARD
+                                    }
+                                })
+                                .child(
+                                    text(move || if remembers() { "On" } else { "Off" })
+                                        .text_color(color::TEXT),
+                                ),
+                        ),
+                )
+        }))
+}
+
+fn static_test(s: String) -> &'static str {
+    crate::static_id(s)
 }

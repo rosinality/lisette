@@ -4,6 +4,7 @@
 //! two-step or new-device checks, the vault (search, list, details), and the
 //! lock page, which unlocks again without the server.
 
+mod agent;
 pub mod biometrics;
 pub mod charlotte;
 pub mod clipboard;
@@ -62,6 +63,7 @@ pub fn App() -> impl IntoElement {
     // Charlotte hears every lock, unlock and sign-out.
     effect(move || charlotte::page_changed(page.get()));
     charlotte::mount();
+    agent::mount();
     // Quick access from the menu bar's app menu (and from the host, for
     // tests and later the tray). It has no keyboard shortcut unless one is
     // set in Settings.
@@ -499,6 +501,7 @@ fn vault_page() -> impl IntoElement {
         .child(list_keys)
         .child(trash_keys)
         .child(dnd::drag_overlay())
+        .child(agent_ask())
         .child(sidebar())
         .child(
             view()
@@ -1083,6 +1086,64 @@ fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl Into
                 move || entry.with(|e| e.as_ref().is_some_and(|e| e.favorite)),
                 || look::icon(Icon::Star, 14.0, || color::ACCENT),
             )),
+    )
+}
+
+/// The SSH agent's question, over the window's top: a program wants a
+/// key to sign (asked here when the Mac has no Touch ID).
+fn agent_ask() -> impl IntoElement {
+    when(
+        || agent::ask().with(|a| a.request != 0),
+        || {
+            // Placed as the drag badge is (an overlay without explicit
+            // edges draws nothing in the native window).
+            overlay()
+                .focusable(false)
+                .style_with(|s| s.left(px(320.0)).top(px(56.0)))
+                .child(
+                    view()
+                        .test_id("agent-ask")
+                        .w(px(440.0))
+                        .gap_3()
+                        .p_4()
+                        .rounded(px(12.0))
+                        .bg(color::CARD)
+                        .border_1()
+                        .border_color(color::ACCENT)
+                        .shadow_md()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
+                                .child(look::icon(Icon::SshKey, 20.0, || color::ACCENT))
+                                .child(
+                                    text(move || {
+                                        agent::ask().with(|a| {
+                                            format!(
+                                                "\u{201c}{}\u{201d} wants to use the SSH key \u{201c}{}\u{201d}.",
+                                                a.client, a.key
+                                            )
+                                        })
+                                    })
+                                    .test_id("agent-ask-text")
+                                    .flex_1()
+                                    .text_color(color::TEXT),
+                                ),
+                        )
+                        .child(muted(
+                            "Allow it only if you just ran ssh, git or another tool that signs with this key.",
+                        ))
+                        .child(
+                            view()
+                                .flex_row()
+                                .justify_end()
+                                .gap_2()
+                                .child(look::secondary("Deny", agent::deny).test_id("agent-deny"))
+                                .child(look::primary("Allow", agent::allow).test_id("agent-allow")),
+                        ),
+                )
+        },
     )
 }
 

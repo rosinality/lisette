@@ -474,3 +474,51 @@ pub(crate) fn search_text(item: &Value, keys: &vault::Keys) -> String {
     }
     words.join(" ")
 }
+
+/// An SSH key the agent offers: its item, name and public key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentKey {
+    pub id: String,
+    pub name: String,
+    /// `ssh-ed25519 AAAA… comment`.
+    pub public_key: String,
+}
+
+impl Vault {
+    /// The SSH key items the agent offers: those with a public key, not in
+    /// the trash, and not asking for the master password (those stay out).
+    pub fn agent_keys(&self) -> Vec<AgentKey> {
+        self.entries()
+            .iter()
+            .filter(|e| e.kind == Kind::SshKey && !e.reprompt)
+            .filter_map(|e| {
+                let public_key = self.field(&e.id, FieldPath::Key("sshKey", "publicKey"))?;
+                Some(AgentKey {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    public_key: public_key.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// How many SSH key items the agent leaves out because they ask for
+    /// the master password.
+    pub fn agent_keys_held_back(&self) -> usize {
+        self.entries()
+            .iter()
+            .filter(|e| e.kind == Kind::SshKey && e.reprompt)
+            .count()
+    }
+
+    /// An offered key's private key, decrypted now (for one signature).
+    pub fn agent_private_key(&self, id: &str) -> Option<Zeroizing<String>> {
+        let offered = self
+            .entries()
+            .iter()
+            .any(|e| e.id == id && e.kind == Kind::SshKey && !e.reprompt);
+        offered
+            .then(|| self.field(id, FieldPath::Key("sshKey", "privateKey")))
+            .flatten()
+    }
+}

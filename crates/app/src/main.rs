@@ -19,6 +19,7 @@ fn main() -> impl std::process::Termination {
     app.mac_idle = true;
     app.charlotte = true;
     app.website_icons = true;
+    app.ssh_agent = true;
     configure(app);
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<App>()),

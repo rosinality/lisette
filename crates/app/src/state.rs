@@ -79,6 +79,13 @@ pub struct AppConfig {
     /// Whether website icons may be fetched from the server's icon service
     /// (the app; tests turn it on only where they serve icons).
     pub website_icons: bool,
+    /// Whether the SSH agent setting may listen on a socket (the app, and
+    /// the agent's tests).
+    pub ssh_agent: bool,
+    /// Where the SSH agent listens (a path of at most about 100 bytes).
+    pub ssh_agent_socket: std::path::PathBuf,
+    /// How long a signature waits for the person's answer.
+    pub agent_ask_timeout: Duration,
     /// Dev only (the `shots` example): what the app does by itself once
     /// it starts, to show a page for a screenshot.
     #[cfg(feature = "shots")]
@@ -118,6 +125,8 @@ pub struct Demo {
     /// "items": the chosen rows (or the selected one) dragged over Home;
     /// "folder": the last folder dragged above the first.
     pub drag: String,
+    /// Shows the SSH agent's question about the selected item's key.
+    pub agent_ask: bool,
 }
 
 /// Dev only: whether the demo shows the password history.
@@ -187,6 +196,13 @@ pub(crate) fn run_demo() {
                 ),
                 _ => {}
             }
+            if d.agent_ask {
+                let key = list(&Category::All, &d.query)
+                    .get(d.select)
+                    .map(|e| e.name.clone())
+                    .unwrap_or_default();
+                crate::agent::demo_ask(&key, "git");
+            }
             match d.open.as_str() {
                 "settings" => open_settings(),
                 "generator" => open_generator(),
@@ -219,6 +235,7 @@ impl AppConfig {
     /// after 15 idle minutes (unless chosen in Settings), and the refresh token in memory only (the app
     /// chooses the Keychain; tests never touch it).
     pub fn new(endpoints: Endpoints, server: &'static str, config: Config) -> Self {
+        let socket = config.dir().join("ssh-agent.sock");
         Self {
             endpoints,
             server,
@@ -233,6 +250,9 @@ impl AppConfig {
             return_focus: false,
             charlotte: false,
             website_icons: false,
+            ssh_agent: false,
+            ssh_agent_socket: socket,
+            agent_ask_timeout: Duration::from_secs(60),
             #[cfg(feature = "shots")]
             demo: None,
         }
@@ -563,6 +583,11 @@ pub(crate) fn load_cache() {
 
 pub(crate) fn set_root_owner(owner: Owner) {
     STORE.with(|s| s.borrow_mut().root = Some(owner));
+}
+
+/// The session's generation: moves on at every lock and sign-out.
+pub(crate) fn session_generation() -> u64 {
+    STORE.with(|s| s.borrow().sync_gen)
 }
 
 pub(crate) fn on_root(f: impl FnOnce()) {
@@ -1509,6 +1534,7 @@ pub(crate) fn lock() {
     cancel_trash();
     folder_edit().set(FolderEdit::default());
     crate::dnd::cancel();
+    crate::agent::forget();
     ui().update(|u| {
         u.sync_note = None;
         u.page = Page::Locked;
@@ -1537,6 +1563,7 @@ pub(crate) fn sign_out() {
     cancel_trash();
     folder_edit().set(FolderEdit::default());
     crate::dnd::cancel();
+    crate::agent::forget();
     // And the saved session, off the UI thread: the Keychain may prompt.
     let cfg = app_config();
     let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));
@@ -2010,6 +2037,8 @@ pub(crate) struct Settings {
     pub auto_lock_note: Option<String>,
     /// What the Charlotte setting did, or why it is not reachable.
     pub charlotte_note: Option<String>,
+    /// What the SSH agent setting did, or why it is not listening.
+    pub ssh_agent_note: Option<String>,
     /// Moves on when a saved setting changes, for views that read files.
     pub version: u64,
 }

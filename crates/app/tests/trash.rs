@@ -179,6 +179,20 @@ fn chosen_items_move_to_the_trash() {
     routed::idle(&mut app, Duration::from_millis(300));
     assert!(trash_requests(&server).is_empty());
 
+    // Asked about one item, which a search then hides: the question goes,
+    // and nothing is sent.
+    app.press("id:row-echo").unwrap();
+    app.press("id:trash-item").unwrap();
+    wait(&mut app, "id:trash-box");
+    app.type_text("id:search", "alpha").unwrap();
+    app.wait_until("question gone", Duration::from_secs(5), |s| {
+        s.count("id:trash-box") == Ok(0)
+    })
+    .unwrap();
+    app.press_key("escape").unwrap();
+    wait(&mut app, "id:row-echo");
+    assert!(trash_requests(&server).is_empty());
+
     // Alpha to Charlie chosen, then a search that hides Bravo: only the
     // shown ones are still chosen, and only they are sent.
     app.press("id:row-alpha").unwrap();

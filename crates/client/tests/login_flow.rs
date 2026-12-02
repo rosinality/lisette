@@ -354,7 +354,11 @@ fn trash_sends_ids_in_requests_of_at_most_500() {
     api(ep).trash_ciphers("tok", &ids).unwrap();
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
-    assert!(seen.iter().all(|s| s.path == "/api/ciphers/delete"), "{:?}", seen[0].path);
+    assert!(
+        seen.iter().all(|s| s.path == "/api/ciphers/delete"),
+        "{:?}",
+        seen[0].path
+    );
     let count = |s: &common::Seen| {
         serde_json::from_str::<serde_json::Value>(&s.body).unwrap()["ids"]
             .as_array()

@@ -953,6 +953,14 @@ pub(crate) fn forget_master() {
 
 /// Another item is shown: what was given or asked for an earlier one goes.
 pub(crate) fn item_shown(id: Option<&str>) {
+    // Asked about one item, and now another shows: the question goes.
+    let other = list_state().with_untracked(|l| l.marked.is_empty())
+        && trash().with_untracked(|t| {
+            !t.ids.is_empty() && !(t.ids.len() == 1 && Some(t.ids[0].as_str()) == id)
+        });
+    if other {
+        cancel_trash();
+    }
     let stale = reprompt().with_untracked(|r| {
         r.approved.as_deref().is_some_and(|a| Some(a) != id)
             || r.asking
@@ -2454,6 +2462,7 @@ fn saved(original: Option<&Original>, reply: &serde_json::Value) {
                 l.query.clear();
             }
             l.selected = at.unwrap_or(0);
+            l.marked.clear();
         });
         ui().update(|u| u.version += 1);
         notify("Saved.");
@@ -2521,6 +2530,10 @@ pub(crate) fn clear_marks() {
 
 /// Keeps only the chosen items the list still shows (`shown`: its ids).
 pub(crate) fn prune_marks(shown: &[String]) {
+    // A question about an item the list no longer shows goes.
+    if trash().with_untracked(|t| t.ids.iter().any(|i| !shown.contains(i))) {
+        cancel_trash();
+    }
     let keep = list_state().with_untracked(|l| {
         let kept: Vec<String> = l
             .marked
@@ -2612,6 +2625,13 @@ pub(crate) fn confirm_trash() {
     }) else {
         return;
     };
+    // Only what the list shows, still.
+    let (category, query) = list_state().with_untracked(|l| (l.category.clone(), l.query.clone()));
+    let shown: Vec<String> = list(&category, &query).into_iter().map(|e| e.id).collect();
+    if ids.iter().any(|i| !shown.contains(i)) {
+        cancel_trash();
+        return;
+    }
     let check = if needs_master {
         // A copy: the field still shows it, to fix a typo and try again.
         let password = STORE.with(|s| s.borrow().trash_password.clone());
@@ -2678,14 +2698,14 @@ pub(crate) fn confirm_trash() {
             STORE.with(|s| s.borrow_mut().access = access);
             match result {
                 Ok(_) => trashed(&ids),
-                Err((why, check)) => {
+                Err((why, _)) => {
                     trash().update(|t| {
                         t.working = false;
                         t.error = Some(why);
                     });
-                    if check {
-                        start_sync(SyncKind::Full);
-                    }
+                    // Some may have gone anyway (a network failure, or a
+                    // later request of more than 500 refused): ask.
+                    start_sync(SyncKind::Full);
                 }
             }
         });
@@ -2719,6 +2739,7 @@ fn trashed(ids: &[String]) {
         let _ = cfg.config.save_cache(&cache);
     }
     let n = ids.len();
+    STORE.with(|s| s.borrow_mut().trash_password = Zeroizing::default());
     batch(|| {
         trash().set(Trash::default());
         list_state().update(|l| {

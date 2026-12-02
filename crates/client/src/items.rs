@@ -32,7 +32,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn from_type(n: u64) -> Self {
+    pub(crate) fn from_type(n: u64) -> Self {
         match n {
             1 => Self::Login,
             2 => Self::Note,
@@ -445,26 +445,26 @@ impl Vault {
         hits.into_iter().map(|(_, e)| e).collect()
     }
 
-    fn item(&self, id: &str) -> Option<&Value> {
+    pub(crate) fn item_value(&self, id: &str) -> Option<&Value> {
         self.items.iter().find(|i| str_field(i, "id") == Some(id))
     }
 
     /// The item's password, decrypted now.
     pub fn password(&self, id: &str) -> Result<Option<Zeroizing<String>>, Error> {
-        let item = self.item(id).ok_or(Error::InvalidKey)?;
+        let item = self.item_value(id).ok_or(Error::InvalidKey)?;
         decrypt_field(item, &self.keys, &["login", "password"])
     }
 
     /// The item's notes, decrypted now.
     pub fn notes(&self, id: &str) -> Result<Option<Zeroizing<String>>, Error> {
-        let item = self.item(id).ok_or(Error::InvalidKey)?;
+        let item = self.item_value(id).ok_or(Error::InvalidKey)?;
         decrypt_field(item, &self.keys, &["notes"])
     }
 
     /// The item's first website that opens in a browser (http or https; a
     /// bare host gets https), decrypted now.
     pub fn website(&self, id: &str) -> Option<String> {
-        let item = self.item(id)?;
+        let item = self.item_value(id)?;
         let uris = item.get("login")?.get("uris")?.as_array()?;
         let key = vault::item_key(item, &self.keys).ok()?;
         uris.iter().find_map(|u| {
@@ -478,7 +478,7 @@ impl Vault {
     /// replaced (ISO 8601), decrypted now. One that does not decrypt is
     /// left out.
     pub fn password_history(&self, id: &str) -> Result<Vec<OldPassword>, Error> {
-        let item = self.item(id).ok_or(Error::InvalidKey)?;
+        let item = self.item_value(id).ok_or(Error::InvalidKey)?;
         let Some(list) = item.get("passwordHistory").and_then(Value::as_array) else {
             return Ok(Vec::new());
         };
@@ -497,7 +497,7 @@ impl Vault {
 
     /// The item's TOTP generator, decrypted now.
     pub fn totp(&self, id: &str) -> Result<Option<Totp>, Error> {
-        let item = self.item(id).ok_or(Error::InvalidKey)?;
+        let item = self.item_value(id).ok_or(Error::InvalidKey)?;
         Ok(decrypt_field(item, &self.keys, &["login", "totp"])?.and_then(|s| Totp::parse(&s)))
     }
 }

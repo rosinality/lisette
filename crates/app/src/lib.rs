@@ -732,6 +732,7 @@ fn status_bar(count: impl Fn() -> usize + Copy + 'static) -> impl IntoElement {
         )
 }
 
+use lisette_client::details::FieldPath;
 use lisette_client::items::Category;
 use state::Field;
 
@@ -1067,6 +1068,7 @@ fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl Into
                                         e.username
                                             .clone()
                                             .or_else(|| e.host.clone())
+                                            .or_else(|| state::subtitle(&e.id, e.reprompt))
                                             .unwrap_or_else(|| e.kind.label().to_owned())
                                     })
                                     .unwrap_or_default()
@@ -1082,6 +1084,109 @@ fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl Into
                 || look::icon(Icon::Star, 14.0, || color::ACCENT),
             )),
     )
+}
+
+/// A card's, an identity's or an SSH key's fields, and any item's custom
+/// fields: a titled card per section. Secret rows are masked until
+/// revealed (after the item's re-prompt), and copied behind it.
+fn sections(
+    selected: Memo<Option<lisette_client::items::Entry>>,
+    revealed: Signal<Vec<(FieldPath, String)>>,
+) -> impl IntoElement {
+    dynamic(move || {
+        ui().with(|u| u.version);
+        let Some(id) = selected.with(|e| e.as_ref().map(|e| e.id.clone())) else {
+            return view().into_element();
+        };
+        let mut col = view().gap_4();
+        for section in state::sections(&id) {
+            let mut card = look::card();
+            for row in section.rows {
+                card = card.child(section_row(&id, row, revealed));
+            }
+            col = col.child(
+                view()
+                    .gap_2()
+                    .child(
+                        text(section.title)
+                            .px_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color::FAINT),
+                    )
+                    .child(card),
+            );
+        }
+        col.into_element()
+    })
+}
+
+fn section_row(
+    id: &str,
+    row: lisette_client::details::Row,
+    revealed: Signal<Vec<(FieldPath, String)>>,
+) -> impl IntoElement {
+    let slug = row.path.slug();
+    let path = row.path;
+    let value_id = static_id(format!("detail-{slug}"));
+    let mono = row.mono;
+    let styled = move |t: nsh_core::element::Text| {
+        let t = t.test_id(value_id).text_color(color::TEXT);
+        if mono { t.font_family("monospace") } else { t }
+    };
+    let actions = view().flex_row().gap_1();
+    let field = Field::Extra {
+        path,
+        secret: row.secret,
+    };
+    let copy = {
+        let id = id.to_owned();
+        look::action(Icon::Copy, static_id(format!("copy-{slug}")), move || {
+            state::copy(field, &id);
+        })
+    };
+    let (value, actions) = if row.withheld {
+        (muted("Hidden from you").into_element(), actions)
+    } else if let Some(to) = row.linked {
+        (muted(format!("Linked to {to}")).into_element(), actions)
+    } else if row.secret {
+        let shown =
+            move || revealed.with(|r| r.iter().find(|(p, _)| *p == path).map(|(_, v)| v.clone()));
+        let toggle = {
+            let id = id.to_owned();
+            move || {
+                if revealed.with_untracked(|r| r.iter().any(|(p, _)| *p == path)) {
+                    revealed.update(|r| r.retain(|(p, _)| *p != path));
+                } else if state::needs_master(&id) {
+                    state::ask_master(&id, state::Pending::Show);
+                } else if let Some(v) = state::extra_value(&id, path) {
+                    revealed.update(|r| r.push((path, v.to_string())));
+                }
+            }
+        };
+        let reveal_id = static_id(format!("reveal-{slug}"));
+        let reveal = dynamic(move || {
+            let glyph = if shown().is_some() {
+                Icon::EyeOff
+            } else {
+                Icon::Eye
+            };
+            look::action(glyph, reveal_id, toggle.clone()).into_element()
+        });
+        (
+            styled(text(move || shown().unwrap_or_else(|| "••••••••••".into()))).into_element(),
+            actions.child(reveal).child(copy),
+        )
+    } else {
+        let value = row.value.unwrap_or_default();
+        let actions = if row.boolean {
+            actions
+        } else {
+            actions.child(copy)
+        };
+        (styled(text(value)).into_element(), actions)
+    };
+    look::field_row(row.label, value, actions)
 }
 
 /// In place of an item's password, code and notes while it asks for the
@@ -1100,7 +1205,7 @@ fn reprompt_box() -> impl IntoElement {
                 .gap_3()
                 .child(look::icon(Icon::Shield, 20.0, || color::ACCENT))
                 .child(view().flex_1().child(muted(
-                    "This item asks for your master password before its password, code and notes show.",
+                    "This item asks for your master password before its secrets show.",
                 ))),
         )
         .child(when(
@@ -1563,12 +1668,15 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
     let revealed = signal(None::<String>);
     let notes = signal(None::<String>);
     let history = signal(None::<Vec<(String, Option<String>)>>);
+    // The card's, identity's or SSH key's secret rows revealed.
+    let extra_revealed = signal(Vec::<(FieldPath, String)>::new());
     effect(move || {
         let shown = selected.with(|e| e.as_ref().map(|e| e.id.clone()));
         state::item_shown(shown.as_deref());
         revealed.set(None);
         notes.set(None);
         history.set(None);
+        extra_revealed.set(Vec::new());
     });
     #[cfg(feature = "shots")]
     effect(move || {
@@ -2016,6 +2124,7 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                         .child(main_card)
                         .child(when(move || locked.get(), reprompt_box))
                         .child(website)
+                        .child(sections(selected, extra_revealed))
                         .child(notes_card)
                         .child(history_card)
                         .child(dates),

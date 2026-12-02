@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+use lisette_client::details::FieldPath;
 use lisette_client::{
     Api, ApiError, Endpoints, LISETTE_MACOS, TwoFactorProvider,
     config::{AutoLock, Config},
@@ -834,16 +835,55 @@ pub(crate) enum Field {
     Username,
     Password,
     Totp,
+    /// A card's, identity's or SSH key's field, or a custom field
+    /// (`secret`: behind the re-prompt, and cleared from the clipboard).
+    Extra {
+        path: FieldPath,
+        secret: bool,
+    },
 }
 
 impl Field {
-    fn label(self) -> &'static str {
+    fn label(self, id: &str) -> String {
         match self {
-            Field::Username => "Username",
-            Field::Password => "Password",
-            Field::Totp => "Verification code",
+            Field::Username => "Username".into(),
+            Field::Password => "Password".into(),
+            Field::Totp => "Verification code".into(),
+            Field::Extra { path, .. } => {
+                with_vault(|v| v.field_label(id, path)).unwrap_or_else(|| "Field".into())
+            }
         }
     }
+
+    /// Whether it is a secret: asked for behind the re-prompt, and cleared
+    /// from the clipboard.
+    fn secret(self) -> bool {
+        match self {
+            Field::Username => false,
+            Field::Extra { secret, .. } => secret,
+            _ => true,
+        }
+    }
+}
+
+/// The item's sections beyond a login's fields (no secret values in them).
+pub(crate) fn sections(id: &str) -> Vec<lisette_client::details::Section> {
+    with_vault(|v| v.sections(id)).unwrap_or_default()
+}
+
+/// A secret row's value, for revealing it: `None` before the item's
+/// re-prompt.
+pub(crate) fn extra_value(id: &str, path: FieldPath) -> Option<Zeroizing<String>> {
+    if needs_master(id) {
+        return None;
+    }
+    with_vault(|v| v.field(id, path)).flatten()
+}
+
+/// The list's second line for a card, an identity or an SSH key (a card's
+/// last digits not while the item waits for its re-prompt).
+pub(crate) fn subtitle(id: &str, reprompt: bool) -> Option<String> {
+    with_vault(|v| v.subtitle(id, !reprompt)).flatten()
 }
 
 pub(crate) fn with_vault<R>(f: impl FnOnce(&Vault) -> R) -> Option<R> {
@@ -1088,10 +1128,11 @@ pub(crate) fn submit_master() {
 
 /// The value of a field of the item, decrypted now.
 pub(crate) fn field_value(field: Field, id: &str) -> Option<Zeroizing<String>> {
-    if field != Field::Username && needs_master(id) {
+    if field.secret() && needs_master(id) {
         return None;
     }
     match field {
+        Field::Extra { path, .. } => with_vault(|v| v.field(id, path)).flatten(),
         Field::Username => with_vault(|v| {
             v.entries()
                 .iter()
@@ -1119,23 +1160,23 @@ pub(crate) enum Copied {
 /// Copies a field of the item, and clears the clipboard again after the
 /// configured time unless something else was copied since.
 pub(crate) fn copy(field: Field, id: &str) -> Copied {
-    if field != Field::Username && needs_master(id) {
+    if field.secret() && needs_master(id) {
         ask_master(id, Pending::Copy(field));
         return Copied::NeedsMaster;
     }
     let Some(value) = field_value(field, id) else {
-        notify(&format!("{} is empty.", field.label()));
+        notify(&format!("{} is empty.", field.label(id)));
         return Copied::Empty;
     };
-    copy_value(field.label(), value, field != Field::Username);
+    copy_value(field.label(id), value, field.secret());
     Copied::Yes
 }
 
 /// Copies a field now, for a caller that must know it is on the clipboard
 /// before it answers (Charlotte).
 pub(crate) async fn copy_now(field: Field, id: &str) -> Result<(), String> {
-    let value = field_value(field, id).ok_or_else(|| format!("{} is empty.", field.label()))?;
-    if put_on_clipboard(field.label(), value, field != Field::Username).await {
+    let value = field_value(field, id).ok_or_else(|| format!("{} is empty.", field.label(id)))?;
+    if put_on_clipboard(field.label(id), value, field.secret()).await {
         Ok(())
     } else {
         Err("Copying failed.".into())
@@ -1144,7 +1185,8 @@ pub(crate) async fn copy_now(field: Field, id: &str) -> Result<(), String> {
 
 /// Copies `value`. A secret is cleared from the clipboard after
 /// [`AppConfig::clipboard_clear`] (if still there) and on lock.
-pub(crate) fn copy_value(label: &'static str, value: Zeroizing<String>, secret: bool) {
+pub(crate) fn copy_value(label: impl Into<String>, value: Zeroizing<String>, secret: bool) {
+    let label = label.into();
     on_root(move || {
         spawn(async move {
             put_on_clipboard(label, value, secret).await;
@@ -1154,7 +1196,7 @@ pub(crate) fn copy_value(label: &'static str, value: Zeroizing<String>, secret: 
 
 /// Writes `value` to the clipboard and, for a secret, starts the timer
 /// that clears it. True once it is there.
-async fn put_on_clipboard(label: &'static str, value: Zeroizing<String>, secret: bool) -> bool {
+async fn put_on_clipboard(label: String, value: Zeroizing<String>, secret: bool) -> bool {
     let cfg = app_config();
     let Some(token) = cfg.clipboard.write(value, secret).await else {
         notify("Copying failed.");

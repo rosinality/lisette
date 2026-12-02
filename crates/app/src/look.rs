@@ -334,7 +334,7 @@ pub(crate) fn card() -> nsh_core::element::View {
 
 /// A field of a card: its label above its value, actions to the right.
 pub(crate) fn field_row(
-    label: &'static str,
+    label: impl Into<String>,
     value: impl IntoElement,
     actions: impl IntoElement,
 ) -> impl IntoElement {
@@ -349,7 +349,7 @@ pub(crate) fn field_row(
                 .min_w(px(0.0))
                 .gap_1()
                 .child(
-                    text(label)
+                    text(label.into())
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(color::ACCENT),

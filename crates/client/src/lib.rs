@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod config;
+pub mod details;
 pub mod edit;
 pub mod icons;
 pub mod items;

@@ -226,6 +226,7 @@ fn act(id: &str, field: Field) {
             Field::Password => "password",
             Field::Username => "username",
             Field::Totp => "verification code",
+            Field::Extra { .. } => "such field",
         };
         quick().update(|q| q.note = Some(format!("This item has no {what}.")));
     }

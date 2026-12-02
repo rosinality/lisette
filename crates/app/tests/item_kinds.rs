@@ -229,5 +229,27 @@ fn cards_identities_ssh_keys_and_custom_fields_show() {
     app.press("id:reveal-number").unwrap();
     wait(&mut app, "text:378282246310005");
 
+    // Search: the cardholder and an identity's name, a text field's value
+    // and a field's name match; a hidden value, a card's digits and what
+    // is not searched do not.
+    let found = |app: &mut Headless, query: &str| -> Vec<&'static str> {
+        app.clear("id:search").unwrap();
+        app.type_text("id:search", query).unwrap();
+        routed::idle(app, Duration::from_millis(150));
+        ["visa", "amex", "me", "key", "bank", "shared"]
+            .into_iter()
+            .filter(|id| app.screen().count(&format!("id:row-{id}")) == Ok(1))
+            .collect()
+    };
+    assert_eq!(found(&mut app, "lovelace"), ["visa", "me"]);
+    assert_eq!(found(&mut app, "12-34-56"), ["bank"]);
+    assert_eq!(found(&mut app, "pin"), ["bank"]);
+    assert_eq!(found(&mut app, "amex"), ["amex"]);
+    assert_eq!(found(&mut app, "ada@example"), ["me"]);
+    assert!(found(&mut app, "9876").is_empty(), "a hidden value");
+    assert!(found(&mut app, "4242").is_empty(), "a card's digits");
+    assert!(found(&mut app, "078-05").is_empty(), "an SSN");
+    assert!(found(&mut app, "s3cr3t").is_empty(), "a withheld field");
+
     let _ = std::fs::remove_dir_all(dir);
 }

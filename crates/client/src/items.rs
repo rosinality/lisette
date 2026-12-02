@@ -205,8 +205,9 @@ fn groups(sync: &Value, list: &str, keys: &Keys) -> Vec<Group> {
 }
 
 /// How well an entry matches the query's words: lower is better, `None`
-/// is no match. Every word must appear in the name, username or host; the
-/// name counts most, its start most of all.
+/// is no match. Every word must appear in the name, username, host or the
+/// other fields a search covers ([`crate::details`]); the name counts
+/// most, its start most of all.
 fn rank(e: &Entry, words: &[String]) -> Option<u8> {
     if !words.iter().all(|w| e.lower.contains(w.as_str())) {
         return None;
@@ -323,10 +324,11 @@ impl Vault {
                     .and_then(|u| host_of(&u));
                 let name_lower = name.to_lowercase();
                 let lower = format!(
-                    "{} {} {}",
+                    "{} {} {} {}",
                     name_lower,
                     username.as_deref().unwrap_or("").to_lowercase(),
-                    host.as_deref().unwrap_or("")
+                    host.as_deref().unwrap_or(""),
+                    crate::details::search_text(item, &keys),
                 );
                 Entry {
                     id: str_field(item, "id").unwrap_or("").to_owned(),
@@ -426,7 +428,9 @@ impl Vault {
         &self.entries
     }
 
-    /// Entries whose name, username or host contain every word of `query`
+    /// Entries whose name, username, host or other searched fields (a
+    /// card's cardholder, an identity's name and contact, custom fields:
+    /// [`crate::details`]) contain every word of `query`
     /// (case-insensitive), best match first: the name matching the query,
     /// then names starting with it, then a word of the name starting with
     /// it, then anywhere in the name, then the username or host. Ties keep

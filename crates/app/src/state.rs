@@ -2257,6 +2257,13 @@ pub(crate) struct Editor {
     pub error: Option<String>,
     pub show_password: bool,
     pub show_generator: bool,
+    /// An SSH key is being made or imported.
+    pub ssh_busy: bool,
+    /// The SSH key import form is open, with what was pasted and its
+    /// passphrase.
+    pub ssh_import: bool,
+    pub ssh_text: Zeroizing<String>,
+    pub ssh_passphrase: Zeroizing<String>,
 }
 
 pub(crate) fn editor() -> Signal<Editor> {
@@ -3408,4 +3415,58 @@ fn save_sealed() {
     }) {
         let _ = cfg.config.save_cache(&cache);
     }
+}
+
+// SSH keys in the editor.
+
+/// Makes a new SSH key for the draft (off the UI thread: an RSA key takes
+/// a moment).
+pub(crate) fn ssh_generate(kind: lisette_core::ssh_key::NewKey) {
+    ssh_key_task(move || lisette_core::ssh_key::generate(kind));
+}
+
+/// Imports the pasted private key, with its passphrase if it has one.
+pub(crate) fn ssh_import() {
+    let (text, passphrase) =
+        editor().with_untracked(|e| (e.ssh_text.clone(), e.ssh_passphrase.clone()));
+    ssh_key_task(move || lisette_core::ssh_key::import(&text, &passphrase));
+}
+
+fn ssh_key_task(
+    work: impl FnOnce() -> Result<lisette_core::ssh_key::SshKey, lisette_core::ssh_key::SshKeyError>
+    + Send
+    + 'static,
+) {
+    if editor().with_untracked(|e| !e.open || e.ssh_busy || e.draft.kind != Some(Kind::SshKey)) {
+        return;
+    }
+    editor().update(|e| {
+        e.ssh_busy = true;
+        e.error = None;
+    });
+    on_root(move || {
+        spawn(async move {
+            let made = blocking(work).await;
+            if editor().with_untracked(|e| !e.open || e.draft.kind != Some(Kind::SshKey)) {
+                return;
+            }
+            editor().update(|e| {
+                e.ssh_busy = false;
+                match made {
+                    Ok(Ok(k)) => {
+                        e.draft.parts = vec![
+                            k.private_key,
+                            Zeroizing::new(k.public_key),
+                            Zeroizing::new(k.fingerprint),
+                        ];
+                        e.ssh_import = false;
+                        e.ssh_text = Zeroizing::default();
+                        e.ssh_passphrase = Zeroizing::default();
+                    }
+                    Ok(Err(why)) => e.error = Some(why.to_string()),
+                    Err(_) => e.error = Some("Making the key stopped unexpectedly.".into()),
+                }
+            });
+        });
+    });
 }

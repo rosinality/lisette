@@ -423,3 +423,54 @@ impl Vault {
         }
     }
 }
+
+/// What a search matches in an item beyond its name, username and website:
+/// a card's cardholder and brand; an identity's names, company, email,
+/// phone, username, city and country; an SSH key's fingerprint; every
+/// custom field's name and a text field's value. Lower case. Nothing
+/// secret (numbers, codes, keys, hidden fields) and not the notes.
+pub(crate) fn search_text(item: &Value, keys: &vault::Keys) -> String {
+    let Ok(key) = vault::item_key(item, keys) else {
+        return String::new();
+    };
+    let key = key.as_ref();
+    let open = |v: Option<&Value>| -> Option<String> {
+        let enc: EncString = present(v)?.parse().ok()?;
+        enc.decrypt_to_string(key).ok().map(|s| s.to_lowercase())
+    };
+    let mut words: Vec<String> = Vec::new();
+    let mut take = |object: &str, ks: &[&str]| {
+        if let Some(o) = item.get(object).filter(|o| !o.is_null()) {
+            words.extend(ks.iter().filter_map(|k| open(o.get(*k))));
+        }
+    };
+    take("card", &["cardholderName", "brand"]);
+    take(
+        "identity",
+        &[
+            "title",
+            "firstName",
+            "middleName",
+            "lastName",
+            "company",
+            "email",
+            "phone",
+            "username",
+            "city",
+            "country",
+        ],
+    );
+    take("sshKey", &["keyFingerprint"]);
+    for f in item
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        words.extend(open(f.get("name")));
+        if f.get("type").and_then(Value::as_u64).unwrap_or(TEXT) == TEXT {
+            words.extend(open(f.get("value")));
+        }
+    }
+    words.join(" ")
+}

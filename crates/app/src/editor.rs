@@ -7,6 +7,7 @@ use lisette_client::{
     edit::{CustomField, Draft, FieldKind, parts},
     items::Kind,
 };
+use lisette_core::ssh_key::NewKey;
 use nsh_base::{button, input};
 
 use crate::look::color;
@@ -48,7 +49,17 @@ fn kind_choice(label: &'static str, test: &'static str, kind: Kind) -> impl Into
         move || label.into(),
         test,
         move || editor().with(|e| e.draft.kind == Some(kind)),
-        move || set(|d| d.set_kind(kind)),
+        move || {
+            if editor().with_untracked(|e| e.draft.kind == Some(kind)) {
+                return;
+            }
+            set(|d| d.set_kind(kind));
+            // A new SSH key item starts with a new Ed25519 key, as
+            // Bitwarden's apps do.
+            if kind == Kind::SshKey {
+                state::ssh_generate(NewKey::Ed25519);
+            }
+        },
     )
 }
 
@@ -71,6 +82,7 @@ pub(crate) fn editor_pane() -> impl IntoElement {
                                 (true, Some(Kind::Note)) => "New secure note",
                                 (true, Some(Kind::Card)) => "New card",
                                 (true, Some(Kind::Identity)) => "New identity",
+                                (true, Some(Kind::SshKey)) => "New SSH key",
                                 (true, _) => "New login",
                                 (false, _) => "Edit item",
                             })
@@ -113,7 +125,12 @@ pub(crate) fn editor_pane() -> impl IntoElement {
                         .child(kind_choice("Login", "edit-kind-login", Kind::Login))
                         .child(kind_choice("Secure note", "edit-kind-note", Kind::Note))
                         .child(kind_choice("Card", "edit-kind-card", Kind::Card))
-                        .child(kind_choice("Identity", "edit-kind-identity", Kind::Identity))
+                        .child(kind_choice(
+                            "Identity",
+                            "edit-kind-identity",
+                            Kind::Identity,
+                        ))
+                        .child(kind_choice("SSH key", "edit-kind-ssh", Kind::SshKey))
                 },
             ))
             .child(label("Name"))
@@ -127,12 +144,7 @@ pub(crate) fn editor_pane() -> impl IntoElement {
             .child(part_fields())
             .child(when(
                 || editor().with(|e| e.draft.kind == Some(Kind::SshKey)),
-                || {
-                    text("lisette keeps this SSH key as it is: its name, notes, folder and custom fields change here, the key itself in Bitwarden.")
-                        .test_id("edit-ssh-note")
-                        .text_sm()
-                        .text_color(color::MUTED)
-                },
+                ssh_key_fields,
             ))
             .child(custom_fields())
             .child(label("Notes"))
@@ -348,7 +360,7 @@ fn folder_row() -> impl IntoElement {
 fn part_fields() -> impl IntoElement {
     let kind = computed(move || editor().with(|e| e.draft.kind));
     dynamic(move || {
-        let Some((_, specs)) = kind.get().and_then(parts) else {
+        let Some((_, specs)) = kind.get().filter(|k| *k != Kind::SshKey).and_then(parts) else {
             return view().into_element();
         };
         let shown = move || editor().with(|e| e.show_password);
@@ -570,4 +582,107 @@ fn custom_fields() -> impl IntoElement {
                     FieldKind::Boolean,
                 )),
         )
+}
+
+/// An SSH key item's key: its public key and fingerprint shown (the
+/// private key is never shown here), and a new key made or a private key
+/// imported in its place.
+fn ssh_key_fields() -> impl IntoElement {
+    let part = |i: usize| {
+        move || {
+            editor().with(|e| {
+                e.draft
+                    .parts
+                    .get(i)
+                    .map(|v| v.to_string())
+                    .unwrap_or_default()
+            })
+        }
+    };
+    let has_key = move || editor().with(|e| e.draft.parts.first().is_some_and(|p| !p.is_empty()));
+    let busy = move || editor().with(|e| e.ssh_busy);
+    let importing = move || editor().with(|e| e.ssh_import);
+    view()
+        .gap_3()
+        .child(label("SSH key"))
+        .child(when(has_key, move || {
+            view()
+                .gap_2()
+                .child(
+                    text(part(1))
+                        .test_id("edit-ssh-public")
+                        .font_family("monospace")
+                        .text_sm()
+                        .text_color(color::TEXT),
+                )
+                .child(
+                    text(part(2))
+                        .test_id("edit-ssh-fingerprint")
+                        .font_family("monospace")
+                        .text_sm()
+                        .text_color(color::MUTED),
+                )
+        }))
+        .child(when(
+            move || !has_key() && !busy(),
+            || text("No key yet: make one or import one.").text_sm().text_color(color::MUTED),
+        ))
+        .child(when(busy, || text("Making the key…").test_id("edit-ssh-busy").text_sm().text_color(color::MUTED)))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .child(choice(
+                    || "New Ed25519 key".into(),
+                    "edit-ssh-new-ed25519",
+                    || false,
+                    || state::ssh_generate(NewKey::Ed25519),
+                ))
+                .child(choice(
+                    || "New RSA key (3072 bits)".into(),
+                    "edit-ssh-new-rsa",
+                    || false,
+                    || state::ssh_generate(NewKey::Rsa(3072)),
+                ))
+                .child(choice(
+                    || "Import a private key…".into(),
+                    "edit-ssh-import",
+                    importing,
+                    || editor().update(|e| e.ssh_import = !e.ssh_import),
+                )),
+        )
+        .child(when(importing, || {
+            view()
+                .gap_2()
+                .child(
+                    field("edit-ssh-text", "-----BEGIN OPENSSH PRIVATE KEY-----")
+                        .multiline(true)
+                        .h(px(110.0))
+                        .font_family("monospace")
+                        .value(move || editor().with(|e| e.ssh_text.to_string()))
+                        .on_change(|t: &str| editor().update(|e| e.ssh_text = Zeroizing::new(t.to_owned()))),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field("edit-ssh-passphrase", "Passphrase, if it has one")
+                                .flex_1()
+                                .masked(true)
+                                .value(move || editor().with(|e| e.ssh_passphrase.to_string()))
+                                .on_change(|t: &str| {
+                                    editor().update(|e| e.ssh_passphrase = Zeroizing::new(t.to_owned()))
+                                }),
+                        )
+                        .child(choice(|| "Import".into(), "edit-ssh-import-go", || false, state::ssh_import)),
+                )
+                .child(
+                    text("OpenSSH, PKCS#8 or PKCS#1 PEM; Ed25519 or RSA. It is kept without its passphrase: the vault encrypts it.")
+                        .text_xs()
+                        .text_color(color::MUTED),
+                )
+        }))
 }

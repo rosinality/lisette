@@ -208,7 +208,7 @@ fn cards_identities_and_ssh_keys_are_edited() {
     // An SSH key: renamed, its key carried as it was.
     app.press("id:row-deploy").unwrap();
     app.press("id:edit-item").unwrap();
-    wait(&mut app, "id:edit-ssh-note");
+    wait(&mut app, "text:ssh-ed25519 AAAA");
     app.clear("id:edit-name").unwrap();
     app.type_text("id:edit-name", "Deploy key").unwrap();
     let before = writes();
@@ -218,6 +218,81 @@ fn cards_identities_and_ssh_keys_are_edited() {
     let w = last_write();
     assert_eq!(dec(&key, &w["name"]), "Deploy key");
     assert_eq!(w["sshKey"], ssh["sshKey"]);
+
+    // Its key replaced by a new one: the public key and fingerprint go
+    // with it.
+    app.press("id:edit-item").unwrap();
+    wait(&mut app, "id:edit-ssh-new-ed25519");
+    app.press("id:edit-ssh-new-ed25519").unwrap();
+    app.wait_until("new key", Duration::from_secs(10), |s| {
+        s.texts()
+            .iter()
+            .any(|t| t.starts_with("ssh-ed25519 AAAAC3"))
+    })
+    .unwrap();
+    app.press("id:edit-save").unwrap();
+    editor_gone(&mut app);
+    let w = last_write();
+    let public = dec(&key, &w["sshKey"]["publicKey"]);
+    assert!(public.starts_with("ssh-ed25519 AAAAC3"), "{public}");
+    let made = lisette_core::ssh_key::import(&dec(&key, &w["sshKey"]["privateKey"]), "").unwrap();
+    assert_eq!(made.public_key, public);
+    assert_eq!(made.fingerprint, dec(&key, &w["sshKey"]["keyFingerprint"]));
+
+    // A new SSH key item starts with a new key.
+    app.press_key("mod+n").unwrap();
+    wait(&mut app, "id:edit-kind-ssh");
+    app.press("id:edit-kind-ssh").unwrap();
+    app.wait_until("made", Duration::from_secs(10), |s| {
+        s.texts()
+            .iter()
+            .any(|t| t.starts_with("ssh-ed25519 AAAAC3"))
+    })
+    .unwrap();
+    // Imported in its place instead: a key with a passphrase, from
+    // ssh-keygen.
+    let fixture = |n: &str| {
+        std::fs::read_to_string(format!(
+            "{}/../core/tests/fixtures/ssh/{n}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    };
+    app.press("id:edit-ssh-import").unwrap();
+    wait(&mut app, "id:edit-ssh-text");
+    app.type_text("id:edit-ssh-text", &fixture("ed25519_pass"))
+        .unwrap();
+    app.press("id:edit-ssh-import-go").unwrap();
+    wait(
+        &mut app,
+        "text:This key is protected by a passphrase: enter it to import the key.",
+    );
+    app.type_text("id:edit-ssh-passphrase", "wrong").unwrap();
+    app.press("id:edit-ssh-import-go").unwrap();
+    wait(&mut app, "text:Wrong passphrase for this key.");
+    app.clear("id:edit-ssh-passphrase").unwrap();
+    app.type_text("id:edit-ssh-passphrase", "correct horse")
+        .unwrap();
+    app.press("id:edit-ssh-import-go").unwrap();
+    let fp = fixture("ed25519_pass.fp").trim().to_owned();
+    wait(&mut app, &format!("text:{fp}"));
+    assert_eq!(
+        app.screen().count("id:edit-ssh-text"),
+        Ok(0),
+        "the form closes"
+    );
+    app.type_text("id:edit-name", "Laptop").unwrap();
+    app.press("id:edit-save").unwrap();
+    editor_gone(&mut app);
+    let w = last_write();
+    assert_eq!(w["type"], 5);
+    assert_eq!(dec(&key, &w["sshKey"]["keyFingerprint"]), fp);
+    assert_eq!(
+        dec(&key, &w["sshKey"]["publicKey"]),
+        fixture("ed25519_pass.pub").trim()
+    );
+    // Kept without its passphrase.
+    assert!(lisette_core::ssh_key::import(&dec(&key, &w["sshKey"]["privateKey"]), "").is_ok());
 
     let _ = std::fs::remove_dir_all(dir);
 }

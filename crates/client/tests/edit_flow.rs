@@ -691,7 +691,40 @@ fn cards_and_identities_are_made_ssh_keys_are_not() {
     assert_eq!(user(&req["identity"]["passportNumber"]), "P1");
     assert!(req.get("fields").is_none());
 
+    // An SSH key: without a key, refused; with one, its public key and
+    // fingerprint made from it, whatever the draft said.
     let mut key = Draft::new(Kind::SshKey);
     key.name = Zeroizing::new("k".into());
     assert!(vault.create_request(&key).is_err());
+    let made = lisette_core::ssh_key::generate(lisette_core::ssh_key::NewKey::Ed25519).unwrap();
+    key.parts = vec![
+        made.private_key.clone(),
+        Zeroizing::new("ssh-ed25519 forged".into()),
+        Zeroizing::new("SHA256:forged".into()),
+    ];
+    let req = vault.create_request(&key).unwrap();
+    assert_eq!(req["type"], 5);
+    assert_eq!(user(&req["sshKey"]["publicKey"]), made.public_key);
+    assert_eq!(user(&req["sshKey"]["keyFingerprint"]), made.fingerprint);
+    assert_eq!(user(&req["sshKey"]["privateKey"]), *made.private_key);
+    key.parts[0] = Zeroizing::new("not a key".into());
+    assert!(vault.create_request(&key).is_err());
+}
+
+#[test]
+fn an_ssh_key_replaced_carries_its_own_public_key() {
+    let w = World::new();
+    let item = w.kind_item(5);
+    let vault = w.offline(vec![item.clone()]).unlock(&password()).unwrap();
+    let (original, mut draft) = vault.begin_edit("full").unwrap();
+    assert_eq!(draft.part("publicKey"), "ssh-ed25519 AAAA");
+    // Unchanged (even though "-----BEGIN-----" is no key): carried.
+    let req = vault.edit_request(&original, &draft).unwrap();
+    assert_eq!(req["sshKey"], item["sshKey"]);
+    // Replaced: all three from the new key.
+    let made = lisette_core::ssh_key::generate(lisette_core::ssh_key::NewKey::Ed25519).unwrap();
+    draft.parts[0] = made.private_key.clone();
+    let req = vault.edit_request(&original, &draft).unwrap();
+    assert_eq!(w.dec(&req["sshKey"]["publicKey"]), made.public_key);
+    assert_eq!(w.dec(&req["sshKey"]["keyFingerprint"]), made.fingerprint);
 }

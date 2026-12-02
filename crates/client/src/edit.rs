@@ -10,9 +10,8 @@
 //! - a field name it does not know, at the top level, in `login` or in a
 //!   website;
 //! - `edit` or `viewPassword` false (a read-only or hidden-password share);
-//! - kinds lisette does not know (logins, secure notes, cards, identities
-//!   and SSH keys it does; an SSH key's key material is carried, not
-//!   changed);
+//! - kinds lisette does not know (it does logins, secure notes, cards,
+//!   identities and SSH keys);
 //! - the newer formats: a `data` blob with a `format_version`, a partial
 //!   item (`partialData`, some fields withheld) or a type-7 string.
 //!
@@ -155,17 +154,33 @@ pub const IDENTITY: &[Part] = &[
     part("licenseNumber", "License number", true),
 ];
 
-/// An SSH key's fields: carried, never changed by lisette (a new key
-/// needs its public key and fingerprint made from it).
-const SSH_KEY: &[&str] = &["privateKey", "publicKey", "keyFingerprint"];
+/// An SSH key's fields. The editor sets all three together, from a key
+/// made or imported ([`lisette_core::ssh_key`]); a save makes the public
+/// key and fingerprint again from the private key.
+pub const SSH_KEY: &[Part] = &[
+    part("privateKey", "Private key", true),
+    part("publicKey", "Public key", false),
+    part("keyFingerprint", "Fingerprint", false),
+];
 
 /// A kind's own object and the fields the editor changes in it.
 pub fn parts(kind: Kind) -> Option<(&'static str, &'static [Part])> {
     match kind {
         Kind::Card => Some(("card", CARD)),
         Kind::Identity => Some(("identity", IDENTITY)),
+        Kind::SshKey => Some(("sshKey", SSH_KEY)),
         _ => None,
     }
+}
+
+/// An SSH key item's three fields from its private key (the key's own
+/// public key and fingerprint, whatever the draft says).
+fn ssh_values(private: &str) -> Result<Vec<String>, String> {
+    if private.trim().is_empty() {
+        return refuse("An SSH key item needs its key: make one or import one.");
+    }
+    let k = lisette_core::ssh_key::import(private, "").map_err(|e| e.to_string())?;
+    Ok(vec![k.private_key.to_string(), k.public_key, k.fingerprint])
 }
 
 /// A custom field's kind (bitwarden/server `FieldType`).
@@ -408,10 +423,11 @@ fn check_editable(item: &Value) -> Result<Kind, String> {
     }
     let card: Vec<&str> = CARD.iter().map(|p| p.key).collect();
     let identity: Vec<&str> = IDENTITY.iter().map(|p| p.key).collect();
+    let ssh: Vec<&str> = SSH_KEY.iter().map(|p| p.key).collect();
     for (object, known, what) in [
         ("card", card.as_slice(), "card"),
         ("identity", identity.as_slice(), "identity"),
-        ("sshKey", SSH_KEY, "SSH key"),
+        ("sshKey", ssh.as_slice(), "SSH key"),
     ] {
         if let Some(k) = item
             .get(object)
@@ -681,6 +697,10 @@ impl Vault {
                     values[b] = guess.to_owned();
                 }
             }
+            // A new private key: its own public key and fingerprint.
+            if kind == Kind::SshKey && changed[0] {
+                values = ssh_values(&values[0])?;
+            }
             for (p, new) in specs.iter().zip(&values) {
                 let was = old.and_then(|o| o.get(p.key));
                 // Absent and still empty: left out, as it was.
@@ -880,7 +900,7 @@ impl Vault {
                 req["type"] = json!(2);
                 req["secureNote"] = json!({ "type": 0 });
             }
-            Some(kind @ (Kind::Card | Kind::Identity)) => {
+            Some(kind @ (Kind::Card | Kind::Identity | Kind::SshKey)) => {
                 let (object, specs) = parts(kind).expect("a card or an identity");
                 let mut values: Vec<String> = (0..specs.len())
                     .map(|i| {
@@ -902,15 +922,19 @@ impl Vault {
                         values[at("brand")] = b.to_owned();
                     }
                 }
+                if kind == Kind::SshKey {
+                    values = ssh_values(&values[0])?;
+                }
                 let mut obj = Map::new();
                 for (p, v) in specs.iter().zip(&values) {
                     obj.insert(p.key.to_owned(), enc(v)?);
                 }
-                req["type"] = json!(if kind == Kind::Card { 3 } else { 4 });
+                req["type"] = json!(match kind {
+                    Kind::Card => 3,
+                    Kind::Identity => 4,
+                    _ => 5,
+                });
                 req[object] = Value::Object(obj);
-            }
-            Some(Kind::SshKey) => {
-                return refuse("lisette does not make SSH keys yet: make it in Bitwarden.");
             }
             _ => return refuse("lisette does not make this kind of item."),
         }

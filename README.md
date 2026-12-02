@@ -1,6 +1,17 @@
-# Lisette
+<p align="center">
+  <img src="docs/images/icon.png" width="128" height="128" alt="Lisette's icon: a key whose bow is a plum blossom, in ink">
+</p>
 
-A native macOS client for [Bitwarden](https://bitwarden.com), written in Rust.
+<h1 align="center">Lisette</h1>
+
+<p align="center">A native macOS client for <a href="https://bitwarden.com">Bitwarden</a>, written in Rust.</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-dark.png">
+    <img src="docs/images/main-light.png" width="800" alt="Lisette's main window: the sidebar of kinds and folders, the item list, and a login's details with its username, hidden password and verification code">
+  </picture>
+</p>
 
 Lisette signs in to bitwarden.com (the US cloud for now), keeps
 an encrypted copy of your vault for offline use, and gives you a fast,
@@ -48,6 +59,12 @@ test vectors of Bitwarden's SDK, with no Bitwarden code in it.
   - Website icons from Bitwarden's icon service, cached encrypted. They can
     be turned off.
 
+<p align="center">
+  <img src="docs/images/quick-access.png" width="420" alt="Quick access: a search field over the best-matching items, with Return to copy the password">
+  <br>
+  <em>Quick access, from the menu bar or a shortcut of your own</em>
+</p>
+
 ## Building
 
 Lisette targets macOS 11 and later. The Rust toolchain is pinned in
@@ -81,6 +98,10 @@ Host *
 
 or with `export SSH_AUTH_SOCK="$HOME/Library/Application Support/lisette/ssh-agent.sock"`.
 Settings shows both lines, ready to copy.
+
+<p align="center">
+  <img src="docs/images/ssh-agent.png" width="700" alt="The SSH agent asking whether git may use the SSH key Deploy key, with Deny and Allow">
+</p>
 
 How it behaves:
 
@@ -129,6 +150,7 @@ turned on in Settings), through
   `ssh-key`, `rsa` and `ed25519-dalek`.
 - The test SSH keys under `crates/core/tests/fixtures/ssh` were made for the
   tests with `ssh-keygen`. They protect nothing.
+- The screenshots show a made-up demo vault (`crates/app/examples/shots.rs`).
 
 ## License
 

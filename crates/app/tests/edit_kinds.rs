@@ -239,6 +239,50 @@ fn cards_identities_and_ssh_keys_are_edited() {
     assert_eq!(made.public_key, public);
     assert_eq!(made.fingerprint, dec(&key, &w["sshKey"]["keyFingerprint"]));
 
+    // A key still being made when its edit is cancelled goes nowhere: not
+    // into the next edit of the item, which is not left waiting either.
+    app.press("id:edit-item").unwrap();
+    wait(&mut app, "id:edit-ssh-new-rsa");
+    wait(&mut app, "text:Replace with a new RSA key (3072 bits)");
+    app.press("id:edit-ssh-new-rsa").unwrap();
+    wait(&mut app, "id:edit-ssh-busy");
+    app.press("id:edit-cancel").unwrap();
+    editor_gone(&mut app);
+    app.press("id:edit-item").unwrap();
+    wait(&mut app, &format!("text:{public}"));
+    routed::idle(&mut app, Duration::from_secs(8));
+    assert_eq!(app.screen().count("id:edit-ssh-busy"), Ok(0));
+    assert_eq!(app.screen().count("id:edit-ssh-replaced"), Ok(0));
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|t| t.starts_with("ssh-rsa")),
+        "the cancelled RSA key arrived"
+    );
+    // A key made here is marked as replacing the old one.
+    app.press("id:edit-ssh-new-ed25519").unwrap();
+    wait(&mut app, "id:edit-ssh-replaced");
+    app.press("id:edit-cancel").unwrap();
+    editor_gone(&mut app);
+
+    // A new item switched away from SSH key while its key is made: back
+    // on SSH key, a key is made again (nothing left waiting).
+    app.press_key("mod+n").unwrap();
+    wait(&mut app, "id:edit-kind-ssh");
+    app.press("id:edit-kind-ssh").unwrap();
+    app.press("id:edit-kind-login").unwrap();
+    routed::idle(&mut app, Duration::from_millis(800));
+    app.press("id:edit-kind-ssh").unwrap();
+    app.wait_until("made again", Duration::from_secs(10), |s| {
+        s.texts()
+            .iter()
+            .any(|t| t.starts_with("ssh-ed25519 AAAAC3"))
+    })
+    .unwrap();
+    app.press("id:edit-cancel").unwrap();
+    editor_gone(&mut app);
+
     // A new SSH key item starts with a new key.
     app.press_key("mod+n").unwrap();
     wait(&mut app, "id:edit-kind-ssh");

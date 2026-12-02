@@ -600,8 +600,17 @@ fn ssh_key_fields() -> impl IntoElement {
         }
     };
     let has_key = move || editor().with(|e| e.draft.parts.first().is_some_and(|p| !p.is_empty()));
-    let busy = move || editor().with(|e| e.ssh_busy);
+    let busy = move || editor().with(|e| e.ssh_task.is_some());
     let importing = move || editor().with(|e| e.ssh_import);
+    // An item that has a key: the buttons replace it.
+    let verb = move |what: &str| {
+        if has_key() {
+            format!("Replace with a new {what}")
+        } else {
+            format!("New {what}")
+        }
+    };
+    let replaced = move || editor().with(|e| e.ssh_replaced);
     view()
         .gap_3()
         .child(label("SSH key"))
@@ -628,25 +637,37 @@ fn ssh_key_fields() -> impl IntoElement {
             || text("No key yet: make one or import one.").text_sm().text_color(color::MUTED),
         ))
         .child(when(busy, || text("Making the key…").test_id("edit-ssh-busy").text_sm().text_color(color::MUTED)))
+        .child(when(replaced, || {
+            text("A new key: saving replaces the old one, which is not kept.")
+                .test_id("edit-ssh-replaced")
+                .text_sm()
+                .text_color(color::DANGER)
+        }))
         .child(
             view()
                 .flex_row()
                 .flex_wrap()
                 .gap_2()
                 .child(choice(
-                    || "New Ed25519 key".into(),
+                    move || verb("Ed25519 key"),
                     "edit-ssh-new-ed25519",
                     || false,
                     || state::ssh_generate(NewKey::Ed25519),
                 ))
                 .child(choice(
-                    || "New RSA key (3072 bits)".into(),
+                    move || verb("RSA key (3072 bits)"),
                     "edit-ssh-new-rsa",
                     || false,
                     || state::ssh_generate(NewKey::Rsa(3072)),
                 ))
                 .child(choice(
-                    || "Import a private key…".into(),
+                    move || {
+                        if has_key() {
+                            "Replace from a private key…".into()
+                        } else {
+                            "Import a private key…".into()
+                        }
+                    },
                     "edit-ssh-import",
                     importing,
                     || editor().update(|e| e.ssh_import = !e.ssh_import),

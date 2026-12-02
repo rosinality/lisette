@@ -520,6 +520,8 @@ struct Store {
     changing: bool,
     /// The folders' order (lisette's own), once read from the settings.
     folder_order: Option<Vec<String>>,
+    /// Numbers the editor's SSH key tasks; never goes back.
+    ssh_tasks: u64,
 }
 
 /// An access token and when to stop using it.
@@ -2257,8 +2259,11 @@ pub(crate) struct Editor {
     pub error: Option<String>,
     pub show_password: bool,
     pub show_generator: bool,
-    /// An SSH key is being made or imported.
-    pub ssh_busy: bool,
+    /// The SSH key being made or imported for this draft, by task number:
+    /// a task's key goes only into the draft that started it.
+    pub ssh_task: Option<u64>,
+    /// An existing item's key was replaced in the draft.
+    pub ssh_replaced: bool,
     /// The SSH key import form is open, with what was pasted and its
     /// passphrase.
     pub ssh_import: bool,
@@ -3437,21 +3442,33 @@ fn ssh_key_task(
     + Send
     + 'static,
 ) {
-    if editor().with_untracked(|e| !e.open || e.ssh_busy || e.draft.kind != Some(Kind::SshKey)) {
+    if editor()
+        .with_untracked(|e| !e.open || e.ssh_task.is_some() || e.draft.kind != Some(Kind::SshKey))
+    {
         return;
     }
+    let task = STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.ssh_tasks += 1;
+        s.ssh_tasks
+    });
     editor().update(|e| {
-        e.ssh_busy = true;
+        e.ssh_task = Some(task);
         e.error = None;
     });
     on_root(move || {
         spawn(async move {
             let made = blocking(work).await;
-            if editor().with_untracked(|e| !e.open || e.draft.kind != Some(Kind::SshKey)) {
+            // Only into the draft that asked (not one opened since, after a
+            // cancel), and only while it is still an SSH key.
+            if editor().with_untracked(|e| e.ssh_task != Some(task)) {
                 return;
             }
             editor().update(|e| {
-                e.ssh_busy = false;
+                e.ssh_task = None;
+                if e.draft.kind != Some(Kind::SshKey) {
+                    return;
+                }
                 match made {
                     Ok(Ok(k)) => {
                         e.draft.parts = vec![
@@ -3459,6 +3476,7 @@ fn ssh_key_task(
                             Zeroizing::new(k.public_key),
                             Zeroizing::new(k.fingerprint),
                         ];
+                        e.ssh_replaced = !e.new;
                         e.ssh_import = false;
                         e.ssh_text = Zeroizing::default();
                         e.ssh_passphrase = Zeroizing::default();

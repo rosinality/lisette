@@ -18,9 +18,9 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 rsa = { version = "0.9", default-features = false, features = ["std", "pem"] }
 sha1 = "0.10"
 sha2 = "0.10"
-# The OpenSSH key format, as Bitwarden's SDK uses it (bitwarden-ssh): generate,
-# import (with a passphrase), public key and fingerprint.
-ssh-key = { version = "=0.6.7", default-features = false, features = ["std", "ed25519", "rsa", "encryption", "getrandom"] }
+# The OpenSSH key format, as Bitwarden's SDK (bitwarden-ssh) uses it, there
+# 0.7.0-rc: generate, import (with a passphrase), public key and fingerprint.
+ssh-key = { version = "=0.6.7", default-features = false, features = ["std", "ed25519", "rsa", "p256", "p384", "p521", "encryption", "getrandom"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 # PKCS#8 Ed25519 keys, for importing them.
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "pkcs8", "pem"] }

@@ -33,3 +33,14 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.cpufeatures]
 opt-level = 3
+# RSA keys (SSH key items): prime search in num-bigint-dig.
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.num-integer]
+opt-level = 3
+[profile.dev.package.num-traits]
+opt-level = 3
+[profile.dev.package.num-iter]
+opt-level = 3

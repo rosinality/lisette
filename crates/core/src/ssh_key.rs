@@ -1,9 +1,13 @@
 //! SSH keys as a Bitwarden SSH key item holds them: the private key in the
 //! OpenSSH format (unencrypted: the vault encrypts it), the public key in
 //! the `authorized_keys` form and its SHA-256 fingerprint, all three made
-//! from the private key. As Bitwarden's SDK (bitwarden-ssh): new keys are
-//! Ed25519 or RSA; imported ones may be OpenSSH (with a passphrase or
-//! without), PKCS#8 or PKCS#1 PEM.
+//! from the private key, stored as Bitwarden's SDK stores them
+//! (bitwarden-ssh lib.rs: `to_openssh(LineEnding::LF)`, the public key
+//! with its comment, `fingerprint(HashAlg::Sha256)`). New keys are Ed25519
+//! or RSA. Imported ones may be OpenSSH (Ed25519, RSA or ECDSA, with a
+//! passphrase or without), or unencrypted PKCS#8 or PKCS#1 PEM (Ed25519,
+//! RSA); the SDK also takes encrypted PKCS#8 and PKCS#8 ECDSA, lisette not
+//! yet.
 
 use rand_core::OsRng;
 use ssh_key::{
@@ -39,15 +43,19 @@ pub enum SshKeyError {
     WrongPassphrase,
     #[error("This is not a private key lisette can read (OpenSSH, PKCS#8 or PKCS#1 PEM).")]
     NotAKey,
-    #[error("This kind of key is not supported: Ed25519 and RSA are.")]
+    #[error("This kind of key is not supported: Ed25519, RSA and ECDSA (OpenSSH) are.")]
     Unsupported,
+    #[error(
+        "lisette reads this encrypted key format only as OpenSSH: convert it with `ssh-keygen -p -f <file>` first."
+    )]
+    Encrypted,
     #[error("Making the key failed: {0}")]
     Failed(String),
 }
 
 fn parts(key: &PrivateKey) -> Result<SshKey, SshKeyError> {
     match key.key_data() {
-        KeypairData::Ed25519(_) | KeypairData::Rsa(_) => {}
+        KeypairData::Ed25519(_) | KeypairData::Rsa(_) | KeypairData::Ecdsa(_) => {}
         _ => return Err(SshKeyError::Unsupported),
     }
     let private_key = key
@@ -101,7 +109,7 @@ pub fn import(text: &str, passphrase: &str) -> Result<SshKey, SshKeyError> {
     if text.contains("BEGIN ENCRYPTED PRIVATE KEY") || text.contains("Proc-Type: 4,ENCRYPTED") {
         // Encrypted PKCS#8 / legacy PEM: convert it first
         // (`ssh-keygen -p -f key` makes it OpenSSH).
-        return Err(SshKeyError::Unsupported);
+        return Err(SshKeyError::Encrypted);
     }
     if text.contains("BEGIN PRIVATE KEY") {
         use ed25519_dalek::pkcs8::DecodePrivateKey as _;

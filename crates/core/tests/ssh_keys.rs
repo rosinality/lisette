@@ -20,6 +20,7 @@ fn keys_from_ssh_keygen_match_its_public_key_and_fingerprint() {
         ("rsa_openssh", ""),
         ("rsa_pkcs1", ""),
         ("rsa_pkcs8", ""),
+        ("ecdsa", ""),
     ] {
         let k = import(&fixture(name), pass).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
@@ -49,10 +50,10 @@ fn keys_from_ssh_keygen_match_its_public_key_and_fingerprint() {
         import(&locked, "wrong").err(),
         Some(SshKeyError::WrongPassphrase)
     );
-    assert_eq!(
-        import(&fixture("ecdsa"), "").err(),
-        Some(SshKeyError::Unsupported)
-    );
+    // An encrypted PKCS#8 key: refused with what to do.
+    let encrypted =
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIB\n-----END ENCRYPTED PRIVATE KEY-----";
+    assert_eq!(import(encrypted, "x").err(), Some(SshKeyError::Encrypted));
 }
 
 /// Writes a new key of each kind to `$LISETTE_SSH_OUT/<kind>` (and its

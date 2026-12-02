@@ -388,3 +388,28 @@ fn saves_go_into_the_sealed_vault_and_chain_revision_dates() {
         json!({ "type": 0 })
     );
 }
+
+#[test]
+fn trashed_items_leave_the_vault_and_the_sealed_copy() {
+    let w = World::new();
+    let mut other = w.full_item(0);
+    other["id"] = json!("other");
+    let offline = w.offline(vec![w.full_item(0), other]);
+    let vault = offline.unlock(&password()).unwrap();
+    assert_eq!(vault.entries().len(), 2);
+    let synced_at = offline.synced_at();
+    let (vault, offline) = offline
+        .with_deleted(
+            &vault,
+            &["full".to_owned(), "unknown".to_owned()],
+            "2026-12-02T10:00:00.000Z",
+        )
+        .unwrap();
+    let ids: Vec<&str> = vault.entries().iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["other"]);
+    assert_eq!(offline.synced_at(), synced_at, "not a sync");
+    // Unlocking the sealed copy again: still gone.
+    let again = offline.unlock(&password()).unwrap();
+    let ids: Vec<&str> = again.entries().iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["other"]);
+}

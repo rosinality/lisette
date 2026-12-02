@@ -107,6 +107,10 @@ pub struct Demo {
     pub show_history: bool,
     /// A sync problem to show.
     pub sync_note: Option<String>,
+    /// Chooses this many rows from the selected one on.
+    pub mark: usize,
+    /// Asks to move the chosen (or selected) items to the trash.
+    pub trash: bool,
 }
 
 /// Dev only: whether the demo shows the password history.
@@ -142,6 +146,12 @@ pub(crate) fn run_demo() {
             }
             if let Some(n) = d.sync_note.clone() {
                 ui().update(|u| u.sync_note = Some(n));
+            }
+            if d.mark >= 2 {
+                press_row(d.select + d.mark - 1, false, true);
+            }
+            if d.trash {
+                ask_trash_chosen();
             }
             match d.open.as_str() {
                 "settings" => open_settings(),
@@ -391,6 +401,9 @@ pub(crate) fn follow_quick(page: Page) {
 pub(crate) struct ListState {
     pub query: String,
     pub selected: usize,
+    /// The items chosen together (⌘-click, Shift-click), by id; empty, or
+    /// at least two. Only items the list shows: it is pruned as it changes.
+    pub marked: Vec<String>,
     /// What the sidebar has chosen; a search ignores it.
     pub category: Category,
 }
@@ -466,6 +479,8 @@ struct Store {
     writes: u64,
     /// What the re-prompt's master password field holds.
     reprompt_password: Zeroizing<String>,
+    /// What the trash confirmation's master password field holds.
+    trash_password: Zeroizing<String>,
 }
 
 /// An access token and when to stop using it.
@@ -1401,6 +1416,7 @@ pub(crate) fn lock() {
     editor().set(Editor::default());
     reprompt().set(Reprompt::default());
     list_state().set(ListState::default());
+    cancel_trash();
     ui().update(|u| {
         u.sync_note = None;
         u.page = Page::Locked;
@@ -1424,6 +1440,7 @@ pub(crate) fn sign_out() {
     forget_generated();
     editor().set(Editor::default());
     reprompt().set(Reprompt::default());
+    cancel_trash();
     // And the saved session, off the UI thread: the Keychain may prompt.
     let cfg = app_config();
     let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));
@@ -2223,8 +2240,17 @@ pub(crate) fn folder_name(id: &str) -> Option<String> {
 }
 
 enum Write {
-    Put { id: String, body: serde_json::Value },
-    Post { body: serde_json::Value },
+    Put {
+        id: String,
+        body: serde_json::Value,
+    },
+    Post {
+        body: serde_json::Value,
+    },
+    /// Moves items to the trash; answered with `Null`.
+    Trash {
+        ids: Vec<String>,
+    },
 }
 
 /// The network half of a save, off the UI thread: the access token in
@@ -2264,6 +2290,13 @@ fn send_write(
     let send = |token: &str| match write {
         Write::Put { id, body } => api.put_cipher(token, id, body),
         Write::Post { body } => api.post_cipher(token, body),
+        Write::Trash { ids } => api
+            .trash_ciphers(token, ids)
+            .map(|()| serde_json::Value::Null),
+    };
+    let (not_done, done) = match write {
+        Write::Trash { .. } => ("Not moved to the Trash", "moved to the Trash"),
+        _ => ("Not saved", "saved"),
     };
     let mut result = send(&access.token);
     if reused && result == Err(ApiError::Unauthorized) {
@@ -2275,7 +2308,7 @@ fn send_write(
     }
     let result = result.map_err(|e| match e {
         ApiError::Network(_) => (
-            format!("{e}. It may or may not have been saved; lisette syncs to find out."),
+            format!("{e}. It may or may not have been {done}; lisette syncs to find out."),
             true,
         ),
         // `lastKnownRevisionDate` was older than the server's: the item
@@ -2289,7 +2322,7 @@ fn send_write(
             true,
         ),
         ApiError::Refused(m) => (format!("The server refused the change: {m}"), false),
-        e => (format!("Not saved: {e}"), false),
+        e => (format!("{not_done}: {e}"), false),
     });
     (Some(access), result)
 }
@@ -2425,4 +2458,280 @@ fn saved(original: Option<&Original>, reply: &serde_json::Value) {
         ui().update(|u| u.version += 1);
         notify("Saved.");
     });
+}
+
+// Choosing several items, and moving them to the trash.
+
+/// A press on the list's row at `index`: alone it selects the row; with ⌘
+/// it adds the row to the chosen items or takes it out; with Shift it
+/// chooses every row from the selected one to it.
+pub(crate) fn press_row(index: usize, cmd: bool, shift: bool) {
+    let (category, query) = list_state().with_untracked(|l| (l.category.clone(), l.query.clone()));
+    let ids: Vec<String> = list(&category, &query).into_iter().map(|e| e.id).collect();
+    let Some(id) = ids.get(index).cloned() else {
+        return;
+    };
+    cancel_trash();
+    list_state().update(|l| {
+        if shift {
+            let from = l.selected.min(ids.len().saturating_sub(1));
+            let (a, b) = (from.min(index), from.max(index));
+            l.marked = ids[a..=b].to_vec();
+        } else if cmd {
+            let mut marked = if l.marked.is_empty() {
+                ids.get(l.selected).cloned().into_iter().collect()
+            } else {
+                std::mem::take(&mut l.marked)
+            };
+            match marked.iter().position(|m| *m == id) {
+                Some(at) => {
+                    marked.remove(at);
+                }
+                None => marked.push(id),
+            }
+            l.selected = match marked.as_slice() {
+                // Back to one: that one is selected.
+                [only] => ids.iter().position(|i| i == only).unwrap_or(index),
+                _ => index,
+            };
+            l.marked = marked;
+        } else {
+            l.marked.clear();
+            l.selected = index;
+        }
+        if l.marked.len() < 2 {
+            l.marked.clear();
+        }
+    });
+}
+
+/// Chooses every item the list shows.
+pub(crate) fn mark_all() {
+    cancel_trash();
+    let (category, query) = list_state().with_untracked(|l| (l.category.clone(), l.query.clone()));
+    let ids: Vec<String> = list(&category, &query).into_iter().map(|e| e.id).collect();
+    list_state().update(|l| l.marked = if ids.len() < 2 { Vec::new() } else { ids });
+}
+
+/// Back to the one selected item.
+pub(crate) fn clear_marks() {
+    cancel_trash();
+    list_state().update(|l| l.marked.clear());
+}
+
+/// Keeps only the chosen items the list still shows (`shown`: its ids).
+pub(crate) fn prune_marks(shown: &[String]) {
+    let keep = list_state().with_untracked(|l| {
+        let kept: Vec<String> = l
+            .marked
+            .iter()
+            .filter(|m| shown.contains(m))
+            .cloned()
+            .collect();
+        (kept.len() != l.marked.len()).then_some(kept)
+    });
+    if let Some(mut kept) = keep {
+        if kept.len() < 2 {
+            kept.clear();
+        }
+        list_state().update(|l| l.marked = kept);
+        // What was being confirmed is no longer what is chosen.
+        cancel_trash();
+    }
+}
+
+/// Moving items to the trash: what is being confirmed, and how it goes.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Trash {
+    /// The items asked about, by id; empty: nothing is being confirmed.
+    pub ids: Vec<String>,
+    /// Their names, for the question.
+    pub names: Vec<String>,
+    /// Some of them ask for the master password first.
+    pub needs_master: bool,
+    /// Checking the password or waiting for the server.
+    pub working: bool,
+    pub error: Option<String>,
+}
+
+pub(crate) fn trash() -> Signal<Trash> {
+    global::<Trash>()
+}
+
+/// Asks to move these items (the chosen ones, or the one shown) to the
+/// trash: only those the list shows.
+pub(crate) fn ask_trash(ids: Vec<String>) {
+    let (category, query) = list_state().with_untracked(|l| (l.category.clone(), l.query.clone()));
+    let shown: Vec<Entry> = list(&category, &query)
+        .into_iter()
+        .filter(|e| ids.contains(&e.id))
+        .collect();
+    if shown.is_empty() {
+        return;
+    }
+    STORE.with(|s| s.borrow_mut().trash_password = Zeroizing::default());
+    trash().set(Trash {
+        ids: shown.iter().map(|e| e.id.clone()).collect(),
+        names: shown.iter().map(|e| e.name.clone()).collect(),
+        needs_master: shown.iter().any(|e| e.reprompt),
+        working: false,
+        error: None,
+    });
+}
+
+/// Asks about the chosen items, or the selected one.
+pub(crate) fn ask_trash_chosen() {
+    let l = list_state().with_untracked(|l| l.clone());
+    let ids = if l.marked.is_empty() {
+        list(&l.category, &l.query)
+            .get(l.selected)
+            .map(|e| vec![e.id.clone()])
+            .unwrap_or_default()
+    } else {
+        l.marked
+    };
+    ask_trash(ids);
+}
+
+pub(crate) fn cancel_trash() {
+    STORE.with(|s| s.borrow_mut().trash_password = Zeroizing::default());
+    if trash().with_untracked(|t| *t != Trash::default()) {
+        trash().set(Trash::default());
+    }
+}
+
+pub(crate) fn set_trash_password(text: &str) {
+    STORE.with(|s| s.borrow_mut().trash_password = Zeroizing::new(text.to_owned()));
+}
+
+/// The confirmation's "Move to Trash": checks the master password if an
+/// item asks for it, then sends, in the background.
+pub(crate) fn confirm_trash() {
+    let Some((ids, needs_master)) = trash().with_untracked(|t| {
+        (!t.working && !t.ids.is_empty()).then(|| (t.ids.clone(), t.needs_master))
+    }) else {
+        return;
+    };
+    let check = if needs_master {
+        // A copy: the field still shows it, to fix a typo and try again.
+        let password = STORE.with(|s| s.borrow().trash_password.clone());
+        if password.is_empty() {
+            trash().update(|t| t.error = Some("Enter your master password.".into()));
+            return;
+        }
+        let Some(check) = STORE.with(|s| s.borrow().offline.as_ref().map(|o| o.password_check()))
+        else {
+            return;
+        };
+        Some((check, password))
+    } else {
+        None
+    };
+    trash().update(|t| {
+        t.working = true;
+        t.error = None;
+    });
+    let (cfg, _, account) = current_account();
+    let (generation, access) = STORE.with(|s| {
+        let s = s.borrow();
+        (s.sync_gen, s.access.clone())
+    });
+    let asked = ids.clone();
+    on_root(move || {
+        spawn(async move {
+            let still = |asked: &Vec<String>| {
+                STORE.with(|s| s.borrow().sync_gen == generation)
+                    && ui().with_untracked(|u| u.page) == Page::Vault
+                    && trash().with_untracked(|t| t.working && t.ids == *asked)
+            };
+            if let Some((check, password)) = check {
+                let checked = blocking(move || check.verify(&password)).await;
+                if !still(&asked) {
+                    return;
+                }
+                let why = match checked {
+                    Ok(Ok(())) => None,
+                    Ok(Err(UnlockError::WrongPassword)) => Some("Wrong master password.".into()),
+                    Ok(Err(UnlockError::Other(e))) => Some(e),
+                    Err(_) => Some("The check stopped unexpectedly.".into()),
+                };
+                if let Some(why) = why {
+                    trash().update(|t| {
+                        t.working = false;
+                        t.error = Some(why);
+                    });
+                    return;
+                }
+            }
+            let write = Write::Trash { ids: ids.clone() };
+            let sent = blocking(move || send_write(&cfg, &account, access, &write)).await;
+            if !(STORE.with(|s| s.borrow().sync_gen == generation)
+                && ui().with_untracked(|u| u.page) == Page::Vault)
+            {
+                // Locked or signed out meanwhile: the next sync shows it.
+                return;
+            }
+            let (access, result) = match sent {
+                Ok(r) => r,
+                Err(_) => (None, Err(("Stopped unexpectedly.".to_owned(), true))),
+            };
+            STORE.with(|s| s.borrow_mut().access = access);
+            match result {
+                Ok(_) => trashed(&ids),
+                Err((why, check)) => {
+                    trash().update(|t| {
+                        t.working = false;
+                        t.error = Some(why);
+                    });
+                    if check {
+                        start_sync(SyncKind::Full);
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// The server took the items to the trash: out of the vault and the sealed
+/// copy now, then a sync, since the server skips without a word what the
+/// account may not delete.
+fn trashed(ids: &[String]) {
+    let when = lisette_client::edit::now_rfc3339();
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.writes += 1;
+        let (Some(vault), Some(offline)) = (s.vault.as_ref(), s.offline.as_ref()) else {
+            return;
+        };
+        if let Ok((vault, offline)) = offline.with_deleted(vault, ids, &when) {
+            s.vault = Some(vault);
+            s.offline = Some(offline);
+        }
+    });
+    let cfg = app_config();
+    let email = draft().with_untracked(|d| d.email.clone());
+    if let Some(cache) = STORE.with(|s| {
+        s.borrow()
+            .offline
+            .as_ref()
+            .map(|o| o.to_cache(cfg.server, &email))
+    }) {
+        let _ = cfg.config.save_cache(&cache);
+    }
+    let n = ids.len();
+    batch(|| {
+        trash().set(Trash::default());
+        list_state().update(|l| {
+            l.marked.clear();
+            let shown = list(&l.category, &l.query).len();
+            l.selected = l.selected.min(shown.saturating_sub(1));
+        });
+        ui().update(|u| u.version += 1);
+        notify(&if n == 1 {
+            "Moved to the Trash.".to_owned()
+        } else {
+            format!("Moved {n} items to the Trash.")
+        });
+    });
+    start_sync(SyncKind::Full);
 }

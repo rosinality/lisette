@@ -447,13 +447,36 @@ fn vault_page() -> impl IntoElement {
     // Nor while an item's master password re-prompt asks: Return there
     // submits it.
     let asking = computed(move || state::reprompt().with(|r| r.asking.is_some()));
+    // Nor while moving to the trash is asked: Escape there cancels it, and
+    // Return in its password field confirms.
+    let trashing = computed(move || state::trash().with(|t| !t.ids.is_empty()));
     let list_keys = when(
-        move || !editing.get() && !asking.get(),
+        move || !editing.get() && !asking.get() && !trashing.get(),
         move || {
             list_key_bindings(rows, selected);
             view()
         },
     );
+    let trash_keys = when(
+        move || trashing.get(),
+        || {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    ..Default::default()
+                },
+                |_| state::cancel_trash(),
+            );
+            view()
+        },
+    );
+    // The chosen items are only ever ones the list shows.
+    effect(move || {
+        let shown: Vec<String> = rows.with(|r| r.iter().map(|e| e.id.clone()).collect());
+        state::prune_marks(&shown);
+    });
+    let choosing = computed(move || list_state().with(|l| l.marked.len() >= 2));
 
     view()
         .flex_1()
@@ -463,6 +486,7 @@ fn vault_page() -> impl IntoElement {
         .on_press_down(|_: &PressEvent| state::activity())
         .flex_row()
         .child(list_keys)
+        .child(trash_keys)
         .child(sidebar())
         .child(
             view()
@@ -544,6 +568,8 @@ fn vault_page() -> impl IntoElement {
                             dynamic(move || {
                                 if editing.get() {
                                     editor::editor_pane().into_element()
+                                } else if choosing.get() {
+                                    chosen_pane().into_element()
                                 } else {
                                     detail(selected).into_element()
                                 }
@@ -710,12 +736,23 @@ fn list_key_bindings(
     };
     on_key_with("down", always(true), move |_| {
         let n = rows.with(|r| r.len());
-        list_state().update(|l| l.selected = (l.selected + 1).min(n.saturating_sub(1)));
+        list_state().update(|l| {
+            l.marked.clear();
+            l.selected = (l.selected + 1).min(n.saturating_sub(1));
+        });
     });
     on_key_with("up", always(true), move |_| {
-        list_state().update(|l| l.selected = l.selected.saturating_sub(1))
+        list_state().update(|l| {
+            l.marked.clear();
+            l.selected = l.selected.saturating_sub(1);
+        })
     });
+    // Escape lets go of the chosen items first, then clears the search.
     on_key_with("escape", always(false), move |_| {
+        if list_state().with_untracked(|l| !l.marked.is_empty()) {
+            state::clear_marks();
+            return;
+        }
         list_state().update(|l| {
             l.query.clear();
             l.selected = 0;
@@ -727,6 +764,10 @@ fn list_key_bindings(
         ("mod+t", Field::Totp),
     ] {
         on_key_with(key, always(false), move |_| {
+            // Several items chosen: no one item to copy from.
+            if list_state().with_untracked(|l| !l.marked.is_empty()) {
+                return;
+            }
             if let Some(id) = selected.with_untracked(|e| e.as_ref().map(|e| e.id.clone())) {
                 state::copy(field, &id);
             }
@@ -875,9 +916,25 @@ fn sidebar() -> impl IntoElement {
 
 fn row(at: Position, rows: Memo<Vec<lisette_client::items::Entry>>) -> impl IntoElement {
     let entry = computed(move || rows.with(|r| r.get(at.index()).cloned()));
-    let is_selected = move || list_state().with(|l| l.selected) == at.index();
-    button()
-        .on_press(move || list_state().update(|l| l.selected = at.index()))
+    let is_selected = move || {
+        list_state().with(|l| {
+            if l.marked.is_empty() {
+                l.selected == at.index()
+            } else {
+                entry.with(|e| e.as_ref().is_some_and(|e| l.marked.contains(&e.id)))
+            }
+        })
+    };
+    // A view, not a button: its press says which modifier keys are held.
+    view()
+        .on_press(move |e: &PressEvent| {
+            state::press_row(at.index(), e.modifiers.cmd, e.modifiers.shift)
+        })
+        // By item: the list keeps a row per item as rows move.
+        .test_id(static_id(format!(
+            "row-{}",
+            entry.with_untracked(|e| e.as_ref().map(|e| e.id.clone()).unwrap_or_default())
+        )))
         .px_2()
         .py(px(1.0))
         .child(
@@ -1013,6 +1070,173 @@ fn reprompt_box() -> impl IntoElement {
                     },
                 ))
         }))
+}
+
+/// The details pane while several items are chosen: how many, which, and
+/// what can be done with them.
+fn chosen_pane() -> impl IntoElement {
+    const NAMED: usize = 8;
+    let names = move || {
+        let l = list_state().with(|l| l.clone());
+        state::list(&l.category, &l.query)
+            .into_iter()
+            .filter(|e| l.marked.contains(&e.id))
+            .collect::<Vec<_>>()
+    };
+    scroll().flex_1().bg(color::DETAIL).child(
+        view()
+            .px_6()
+            .py_5()
+            .gap_4()
+            .child(
+                text(move || format!("{} items selected", list_state().with(|l| l.marked.len())))
+                    .test_id("chosen-count")
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color::TEXT),
+            )
+            .child(dynamic(move || {
+                let entries = names();
+                let more = entries.len().saturating_sub(NAMED);
+                let mut card = look::card().py_2();
+                for e in entries.into_iter().take(NAMED) {
+                    card = card.child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .py_1()
+                            .child(look::tile(e.kind, &e.name, e.host.as_deref(), 24.0))
+                            .child(
+                                text(e.name.clone())
+                                    .flex_1()
+                                    .text_color(color::TEXT)
+                                    .truncate(),
+                            ),
+                    );
+                }
+                if more > 0 {
+                    card = card.child(view().py_1().child(muted(format!("and {more} more"))));
+                }
+                card.into_element()
+            }))
+            .child(when(
+                move || state::trash().with(|t| t.ids.is_empty()),
+                || {
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            look::secondary_icon(
+                                Icon::Trash,
+                                "Move to Trash",
+                                state::ask_trash_chosen,
+                            )
+                            .test_id("trash-chosen"),
+                        )
+                        .child(look::secondary("Select all", state::mark_all).test_id("mark-all"))
+                        .child(
+                            look::secondary("Clear selection", state::clear_marks)
+                                .test_id("clear-marks"),
+                        )
+                },
+            ))
+            .child(when(
+                move || state::trash().with(|t| !t.ids.is_empty()),
+                trash_box,
+            ))
+            .child(muted(
+                "⌘-click adds or removes an item, Shift-click chooses a range, Escape lets go.",
+            )),
+    )
+}
+
+/// Asks before moving items to the trash (and for the master password when
+/// one of them asks for it).
+fn trash_box() -> impl IntoElement {
+    let t = state::trash;
+    look::card()
+        .py_3()
+        .gap_3()
+        .test_id("trash-box")
+        .child(
+            text(move || {
+                t().with(|t| match t.names.as_slice() {
+                    [one] => format!("Move \u{201c}{one}\u{201d} to the Trash?"),
+                    names => format!("Move {} items to the Trash?", names.len()),
+                })
+            })
+            .test_id("trash-question")
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color::TEXT),
+        )
+        .child(muted(
+            "Items in the Trash can be restored from the Bitwarden web vault; \
+             it deletes them for good after 30 days.",
+        ))
+        .child(when(
+            move || t().with(|t| t.needs_master),
+            move || {
+                view()
+                    .gap_2()
+                    .child(muted_line(move || {
+                        if t().with(|t| t.names.len() == 1) {
+                            "This item asks for your master password first.".into()
+                        } else {
+                            "One of them asks for your master password first.".into()
+                        }
+                    }))
+                    .child(
+                        field("Master password")
+                            .test_id("trash-password")
+                            .masked(true)
+                            .auto_focus(true)
+                            .on_change(|s: &str| state::set_trash_password(s))
+                            .on_submit(|_: &str| state::confirm_trash()),
+                    )
+            },
+        ))
+        .child(when(
+            move || t().with(|t| t.error.is_some()),
+            move || {
+                text(move || t().with(|t| t.error.clone().unwrap_or_default()))
+                    .test_id("trash-error")
+                    .text_sm()
+                    .text_color(color::DANGER)
+            },
+        ))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(
+                    button()
+                        .on_press(state::confirm_trash)
+                        .test_id("trash-confirm")
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .py_2()
+                        .rounded(px(7.0))
+                        .bg(color::DANGER)
+                        .active(|s| s.opacity(0.75))
+                        .child(look::icon(Icon::Trash, 16.0, || color::ON_ACCENT))
+                        .child(
+                            text(move || {
+                                if t().with(|t| t.working) {
+                                    "Moving…"
+                                } else {
+                                    "Move to Trash"
+                                }
+                            })
+                            .text_color(color::ON_ACCENT)
+                            .font_weight(FontWeight::MEDIUM),
+                        ),
+                )
+                .child(look::secondary("Cancel", state::cancel_trash).test_id("trash-cancel")),
+        )
 }
 
 /// The details pane with nothing selected: what the keys do.
@@ -1187,8 +1411,19 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                             ),
                     )
                     .child(
-                        look::with_icon(Icon::Edit, "Edit", on_id(state::begin_edit))
-                            .test_id("edit-item"),
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(look::action(
+                                Icon::Trash,
+                                "trash-item",
+                                state::ask_trash_chosen,
+                            ))
+                            .child(
+                                look::with_icon(Icon::Edit, "Edit", on_id(state::begin_edit))
+                                    .test_id("edit-item"),
+                            ),
                     );
 
                 let username = move || {
@@ -1469,6 +1704,10 @@ fn detail(selected: Memo<Option<lisette_client::items::Entry>>) -> impl IntoElem
                         .py_5()
                         .gap_4()
                         .child(header)
+                        .child(when(
+                            move || state::trash().with(|t| !t.ids.is_empty()),
+                            trash_box,
+                        ))
                         .child(main_card)
                         .child(when(move || locked.get(), reprompt_box))
                         .child(website)

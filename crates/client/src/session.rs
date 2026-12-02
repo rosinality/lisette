@@ -342,6 +342,50 @@ impl Offline {
         current: &Vault,
         item: &serde_json::Value,
     ) -> Result<(Vault, Offline), ResyncError> {
+        let id = item.get("id").and_then(|i| i.as_str()).unwrap_or("");
+        if id.is_empty() {
+            return Err(ResyncError::Undecryptable("saved item has no id"));
+        }
+        self.with_ciphers(current, |ciphers| {
+            match ciphers
+                .iter_mut()
+                .find(|c| c.get("id").and_then(|i| i.as_str()) == Some(id))
+            {
+                Some(c) => *c = item.clone(),
+                None => ciphers.push(item.clone()),
+            }
+        })
+    }
+
+    /// Marks the items with these ids as moved to the trash at `when`
+    /// (RFC 3339), as the server did on a soft delete: the vault no longer
+    /// lists them. Ids it does not hold are ignored.
+    pub fn with_deleted(
+        &self,
+        current: &Vault,
+        ids: &[String],
+        when: &str,
+    ) -> Result<(Vault, Offline), ResyncError> {
+        self.with_ciphers(current, |ciphers| {
+            for c in ciphers.iter_mut() {
+                let hit = c
+                    .get("id")
+                    .and_then(|i| i.as_str())
+                    .is_some_and(|i| ids.iter().any(|d| d == i));
+                if let (true, Some(o)) = (hit, c.as_object_mut()) {
+                    o.insert("deletedDate".into(), serde_json::Value::from(when));
+                }
+            }
+        })
+    }
+
+    /// Opens the sealed vault with the user key of `current`, changes its
+    /// items, and checks and seals the result as [`Offline::resync`] does.
+    fn with_ciphers(
+        &self,
+        current: &Vault,
+        change: impl FnOnce(&mut Vec<serde_json::Value>),
+    ) -> Result<(Vault, Offline), ResyncError> {
         let json = self
             .vault
             .decrypt(current.user_key())
@@ -349,21 +393,11 @@ impl Offline {
         let mut sync: serde_json::Value = serde_json::from_slice(&json)
             .map_err(|_| ResyncError::Undecryptable("sealed vault"))?;
         drop(json);
-        let id = item.get("id").and_then(|i| i.as_str()).unwrap_or("");
-        if id.is_empty() {
-            return Err(ResyncError::Undecryptable("saved item has no id"));
-        }
         let ciphers = sync
             .get_mut("ciphers")
             .and_then(|c| c.as_array_mut())
             .ok_or(ResyncError::Undecryptable("no items"))?;
-        match ciphers
-            .iter_mut()
-            .find(|c| c.get("id").and_then(|i| i.as_str()) == Some(id))
-        {
-            Some(c) => *c = item.clone(),
-            None => ciphers.push(item.clone()),
-        }
+        change(ciphers);
         // A save is not a sync: the vault is as old as the last sync.
         let (vault, mut offline) = self.resync(current, &sync)?;
         offline.synced_at = self.synced_at;

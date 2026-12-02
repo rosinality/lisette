@@ -442,17 +442,54 @@ impl Api {
     }
 }
 
+impl Api {
+    /// Moves items to the trash (`PUT /ciphers/delete`, the soft delete),
+    /// at most [`BULK_MAX`] ids per request. The server answers with no
+    /// body and silently skips ids the account cannot delete: a sync
+    /// afterwards tells what happened.
+    pub fn trash_ciphers(&self, access_token: &str, ids: &[String]) -> Result<(), ApiError> {
+        if ids
+            .iter()
+            .any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        {
+            return Err(ApiError::Protocol("item id is not a plain id"));
+        }
+        let url = format!("{}/ciphers/delete", self.endpoints.api);
+        for chunk in ids.chunks(BULK_MAX) {
+            let resp = self
+                .with_headers(self.agent.put(&url))
+                .header("Authorization", format!("Bearer {access_token}"))
+                .send_json(serde_json::json!({ "ids": chunk }));
+            match read(resp)? {
+                (200..=299, _) => {}
+                (status, v) => return Err(refusal(status, &v)),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The most ids bitwarden.com takes in one bulk request.
+pub const BULK_MAX: usize = 500;
+
 /// A write's answer: the item, or why it was refused.
 fn write_answer((status, v): (u16, Value)) -> Result<Value, ApiError> {
     match status {
         200..=299 if v.is_object() => Ok(v),
         200..=299 => Err(ApiError::Protocol("the saved item did not come back")),
-        400 => Err(ApiError::Refused(
-            str_field(&v, "message")
+        status => Err(refusal(status, &v)),
+    }
+}
+
+/// A write refused: the server's reason for a 400, else the status's error.
+fn refusal(status: u16, v: &Value) -> ApiError {
+    match status {
+        400 => ApiError::Refused(
+            str_field(v, "message")
                 .map(|m| m.chars().take(300).collect())
                 .unwrap_or_else(|| "no reason given".into()),
-        )),
-        status => Err(status_error(status, &v)),
+        ),
+        status => status_error(status, v),
     }
 }
 

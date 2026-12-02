@@ -346,3 +346,28 @@ fn revision_date_is_read_with_the_bearer_token() {
             .any(|(k, v)| k == "authorization" && v == "Bearer tok-9")
     );
 }
+
+#[test]
+fn trash_sends_ids_in_requests_of_at_most_500() {
+    let (ep, seen) = fake_server(vec![(200, "", None), (200, "", None)]);
+    let ids: Vec<String> = (0..501).map(|i| format!("id-{i}")).collect();
+    api(ep).trash_ciphers("tok", &ids).unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|s| s.path == "/api/ciphers/delete"), "{:?}", seen[0].path);
+    let count = |s: &common::Seen| {
+        serde_json::from_str::<serde_json::Value>(&s.body).unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!((count(&seen[0]), count(&seen[1])), (500, 1));
+
+    // A refusal says why; an id that is not one is never sent.
+    let (ep, _) = fake_server(vec![(400, r#"{"message":"no"}"#, None)]);
+    let e = api(ep).trash_ciphers("tok", &["a".into()]).unwrap_err();
+    assert_eq!(e, ApiError::Refused("no".into()));
+    let (ep, seen) = fake_server(vec![]);
+    assert!(api(ep).trash_ciphers("tok", &["../x".into()]).is_err());
+    assert!(seen.lock().unwrap().is_empty());
+}

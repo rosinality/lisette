@@ -9,7 +9,9 @@
 //!
 //! Environment: SHOT_TOUCH_ID=1 (fake Touch ID, turned on), SHOT_OPEN=
 //! settings|generator|quick, SHOT_ASK=1 (the re-prompt asks),
-//! SHOT_HISTORY=1 (history shown), SHOT_SYNC_NOTE=<text>.
+//! SHOT_HISTORY=1 (history shown), SHOT_SYNC_NOTE=<text>, SHOT_MARK=<n>
+//! (n rows chosen from the selected one), SHOT_TRASH=1 (moving them to the
+//! trash asked).
 
 #[path = "../tests/routed/mod.rs"]
 mod routed;
@@ -178,6 +180,8 @@ fn main() -> impl std::process::Termination {
         ask: env("SHOT_ASK").is_some(),
         show_history: env("SHOT_HISTORY").is_some(),
         sync_note: env("SHOT_SYNC_NOTE"),
+        mark: env("SHOT_MARK").and_then(|n| n.parse().ok()).unwrap_or(0),
+        trash: env("SHOT_TRASH").is_some(),
     });
     configure(cfg);
     if let Some(req) = std::env::var_os("LISETTE_SHOT_REQ") {

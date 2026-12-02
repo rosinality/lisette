@@ -8,7 +8,10 @@
 mod routed;
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -116,11 +119,21 @@ fn items_move_to_folders_and_favorites_and_folders_reorder() {
         }
     };
     let server = Arc::new(Mutex::new(Server::new(&f, sync_of())));
+    // A move refused, or answered late.
+    let refuse = Arc::new(AtomicBool::new(false));
+    let slow = Arc::new(AtomicBool::new(false));
     {
         let model = model.clone();
+        let (refuse, slow) = (refuse.clone(), slow.clone());
         server.lock().unwrap().extra = Some(Box::new(move |r| {
             let body = || serde_json::from_str::<Value>(&r.body).unwrap();
             if r.method == "PUT" && r.path == "/api/ciphers/move" {
+                if refuse.load(Ordering::SeqCst) {
+                    return Some((400, json!({ "message": "nope" }).to_string()));
+                }
+                if slow.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(800));
+                }
                 let b = body();
                 let folder = b["folderId"].as_str().map(str::to_owned);
                 let mut m = model.lock().unwrap();
@@ -293,7 +306,51 @@ fn items_move_to_folders_and_favorites_and_folders_reorder() {
     assert_eq!(moves().len(), 3);
     app.press("id:edit-cancel").unwrap();
 
-    // Folders: Home above Work, by name; Work dragged above Home.
+    // A move on its way: Edit waits for it (its draft would undo it).
+    slow.store(true, Ordering::SeqCst);
+    drag_onto(&mut app, "id:row-gh", "id:cat-folder-work");
+    app.press("id:edit-item").unwrap();
+    wait(
+        &mut app,
+        "text:A change is on its way; edit again in a moment.",
+    );
+    assert_eq!(app.screen().count("id:edit-save"), Ok(0));
+    wait(&mut app, "text:Moved to \u{201c}Work\u{201d}.");
+    slow.store(false, Ordering::SeqCst);
+    synced(&mut app);
+
+    // Refused: said so, GitHub stays in Work, and the next drag works.
+    refuse.store(true, Ordering::SeqCst);
+    drag_onto(&mut app, "id:row-gh", "id:cat-no-folder");
+    wait(&mut app, "text:The server refused the change: nope");
+    synced(&mut app);
+    app.press("id:row-gh").unwrap();
+    wait(&mut app, "text:Login · Work");
+    refuse.store(false, Ordering::SeqCst);
+    drag_onto(&mut app, "id:row-gh", "id:cat-no-folder");
+    wait(&mut app, "text:Moved to No folder.");
+    synced(&mut app);
+    wait(&mut app, "text:Login");
+
+    // Unstarred while Favorites is shown: it leaves the list.
+    app.press("id:cat-favorites").unwrap();
+    wait(&mut app, "text:1 of 3 items · synced just now");
+    app.press("id:row-mail").unwrap();
+    app.press("id:favorite-item").unwrap();
+    wait(&mut app, "text:Removed from Favorites.");
+    wait(&mut app, "text:No items here");
+    synced(&mut app);
+    app.press("id:cat-all").unwrap();
+    wait(&mut app, "text:3 of 3 items · synced just now");
+
+    // Folders: Home above Work, by name; Work dragged above Home. (Home's
+    // row shown again after a rename let go of: it comes after Work among
+    // the rows a drag measures, not on screen.)
+    app.right_click("id:cat-folder-home").unwrap();
+    app.choose_menu_item("Rename…").unwrap();
+    wait(&mut app, "id:rename-folder-home");
+    app.press_key("escape").unwrap();
+    wait(&mut app, "id:cat-folder-home");
     let y = |app: &mut Headless, sel: &str| centre(app, sel).y;
     assert!(y(&mut app, "id:cat-folder-home") < y(&mut app, "id:cat-folder-work"));
     let mut by = between(&mut app, "id:cat-folder-work", "id:cat-folder-home");
@@ -355,6 +412,23 @@ fn items_move_to_folders_and_favorites_and_folders_reorder() {
         std::fs::read_to_string(dir.join("folder-order")).unwrap(),
         "home\nwork\n"
     );
+
+    // Locked mid-drag: the drag ends with the page.
+    let by = between(&mut app, "id:row-gh", "id:cat-folder-home");
+    app.drag_and_hold("id:row-gh", by, DragOptions::default())
+        .unwrap();
+    wait(&mut app, "id:drag-badge");
+    app.press_key("mod+l").unwrap();
+    wait(&mut app, "text:lisette is locked");
+    let _ = app.drop_held();
+    app.type_text("id:password", "asdfasdfasdf").unwrap();
+    app.submit("id:password").unwrap();
+    wait(&mut app, "id:cat-folder-home");
+    synced(&mut app);
+    assert_eq!(app.screen().count("id:drag-badge"), Ok(0));
+    let n = moves().len();
+    routed::idle(&mut app, Duration::from_millis(300));
+    assert_eq!(moves().len(), n, "nothing dropped");
 
     let _ = std::fs::remove_dir_all(dir);
 }

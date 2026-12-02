@@ -475,6 +475,8 @@ fn vault_page() -> impl IntoElement {
             view()
         },
     );
+    // A drag ends with the page (a lock, a sign-out).
+    cleanup(dnd::cancel);
     // Nothing keeps naming a folder that is gone.
     effect(move || {
         ui().with(|u| u.version);

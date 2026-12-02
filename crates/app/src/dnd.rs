@@ -201,13 +201,16 @@ fn resolve(what: &What, pointer: Point<Points>) -> Option<Target> {
                 }
             }),
             What::Folder(dragged) => {
-                let folders: Vec<(&String, &Bounds<Points>)> = zones
+                let mut folders: Vec<(&String, &Bounds<Points>)> = zones
                     .iter()
                     .filter_map(|(c, b)| match c {
                         Category::Folder(id) => Some((id, b)),
                         _ => None,
                     })
                     .collect();
+                // As shown, top to bottom: a row shown again (after a
+                // rename) registers after the others.
+                folders.sort_by(|a, b| a.1.origin.y.0.total_cmp(&b.1.origin.y.0));
                 let (first, last) = (folders.first()?.1, folders.last()?.1);
                 // Over the folders, or a row's height above or below them.
                 let reach = first.size.height;
@@ -265,7 +268,8 @@ fn drop_at(pointer: Point<Points>) {
     }
 }
 
-fn cancel() {
+/// Ends a drag without dropping (a lock, the page going).
+pub(crate) fn cancel() {
     ZONES.with(|z| z.borrow_mut().clear());
     if drag().with_untracked(|d| d.what.is_some()) {
         drag().set(Drag::default());

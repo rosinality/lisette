@@ -1464,6 +1464,7 @@ pub(crate) fn lock() {
     list_state().set(ListState::default());
     cancel_trash();
     folder_edit().set(FolderEdit::default());
+    crate::dnd::cancel();
     ui().update(|u| {
         u.sync_note = None;
         u.page = Page::Locked;
@@ -1491,6 +1492,7 @@ pub(crate) fn sign_out() {
     reprompt().set(Reprompt::default());
     cancel_trash();
     folder_edit().set(FolderEdit::default());
+    crate::dnd::cancel();
     // And the saved session, off the UI thread: the Keychain may prompt.
     let cfg = app_config();
     let account = TokenStore::account(cfg.server, &draft().with_untracked(|d| d.email.clone()));
@@ -2225,6 +2227,12 @@ pub(crate) fn editing() -> bool {
 
 /// Edits an item, if lisette can carry all of it; otherwise says why.
 pub(crate) fn begin_edit(id: &str) {
+    // A move or a favorite on its way: the draft would hold the item as it
+    // was, and saving it would undo that.
+    if STORE.with(|s| s.borrow().changing) {
+        notify("A change is on its way; edit again in a moment.");
+        return;
+    }
     if needs_master(id) {
         ask_master(id, Pending::Edit);
         return;

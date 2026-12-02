@@ -272,12 +272,6 @@ fn icons_section() -> impl IntoElement {
 }
 
 /// Charlotte: lisette's rows in Charlotte's panel, off unless turned on.
-#[cfg(not(feature = "charlotte"))]
-fn charlotte_section() -> impl IntoElement {
-    view()
-}
-
-#[cfg(feature = "charlotte")]
 fn charlotte_section() -> impl IntoElement {
     let on = move || {
         settings().with(|s| s.version);

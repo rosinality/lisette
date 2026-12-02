@@ -15,7 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(feature = "charlotte")]
 use lisette_app::charlotte::{self, Handler, Then};
 use lisette_app::{
     App, AppConfig, biometrics::Biometrics, clipboard::Clipboard, configure, tokens::TokenStore,
@@ -30,7 +29,6 @@ use serde_json::json;
 const MASTER: &str = "asdfasdfasdf";
 
 /// Calls Charlotte's handler from another thread while this one runs the app.
-#[cfg(feature = "charlotte")]
 fn ask<T: Send + 'static>(
     app: &mut Headless,
     f: impl FnOnce(&dyn Handler) -> T + Send + 'static,
@@ -211,51 +209,47 @@ fn reprompt_guards_every_path() {
     })
     .unwrap();
 
-    // Charlotte (with the `charlotte` feature).
-    #[cfg(feature = "charlotte")]
-    {
-        // Charlotte: the password and code copy nothing and hand over to
-        // lisette's window; the username needs no master password.
-        app.press_key("down").unwrap();
-        wait(&mut app, "id:copy-password");
-        app.press_key("up").unwrap();
-        wait(&mut app, "id:reprompt");
-        let before = clipboard.memory_text();
-        for action in ["password", "totp"] {
-            assert_eq!(
-                ask(&mut app, move |h| h.run("mail", action)),
-                Ok(Then::Hide)
-            );
-            wait(&mut app, "id:reprompt-password");
-            assert_eq!(clipboard.memory_text(), before, "{action}");
-            app.press("text:Cancel").unwrap();
-        }
+    // Charlotte: the password and code copy nothing and hand over to
+    // lisette's window; the username needs no master password.
+    app.press_key("down").unwrap();
+    wait(&mut app, "id:copy-password");
+    app.press_key("up").unwrap();
+    wait(&mut app, "id:reprompt");
+    let before = clipboard.memory_text();
+    for action in ["password", "totp"] {
         assert_eq!(
-            ask(&mut app, |h| h.run("mail", "username")),
-            Ok(Then::Close)
+            ask(&mut app, move |h| h.run("mail", action)),
+            Ok(Then::Hide)
         );
-        assert_eq!(clipboard.memory_text().as_deref(), Some("ada"));
-        assert_eq!(
-            ask(&mut app, |h| h.run("plain", "password")),
-            Ok(Then::Close)
-        );
-        assert_eq!(clipboard.memory_text().as_deref(), Some("pw2"));
-
-        // An approval ends when the window closes: a copy from outside asks again.
-        app.press("id:reprompt-start").unwrap();
-        give(&mut app, MASTER);
-        wait(&mut app, "id:copy-password");
-        assert_eq!(
-            ask(&mut app, |h| h.run("mail", "password")),
-            Ok(Then::Close)
-        );
-        assert_eq!(clipboard.memory_text().as_deref(), Some("hunter2"));
-        app.press_window_close("main").unwrap();
-        app.wait_until("window closed", Duration::from_secs(5), |_| true)
-            .unwrap();
-        assert_eq!(ask(&mut app, |h| h.run("mail", "password")), Ok(Then::Hide));
         wait(&mut app, "id:reprompt-password");
+        assert_eq!(clipboard.memory_text(), before, "{action}");
+        app.press("text:Cancel").unwrap();
     }
+    assert_eq!(
+        ask(&mut app, |h| h.run("mail", "username")),
+        Ok(Then::Close)
+    );
+    assert_eq!(clipboard.memory_text().as_deref(), Some("ada"));
+    assert_eq!(
+        ask(&mut app, |h| h.run("plain", "password")),
+        Ok(Then::Close)
+    );
+    assert_eq!(clipboard.memory_text().as_deref(), Some("pw2"));
+
+    // An approval ends when the window closes: a copy from outside asks again.
+    app.press("id:reprompt-start").unwrap();
+    give(&mut app, MASTER);
+    wait(&mut app, "id:copy-password");
+    assert_eq!(
+        ask(&mut app, |h| h.run("mail", "password")),
+        Ok(Then::Close)
+    );
+    assert_eq!(clipboard.memory_text().as_deref(), Some("hunter2"));
+    app.press_window_close("main").unwrap();
+    app.wait_until("window closed", Duration::from_secs(5), |_| true)
+        .unwrap();
+    assert_eq!(ask(&mut app, |h| h.run("mail", "password")), Ok(Then::Hide));
+    wait(&mut app, "id:reprompt-password");
 
     let _ = std::fs::remove_dir_all(dir);
 }

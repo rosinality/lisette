@@ -114,9 +114,9 @@ How it behaves:
 | `crates/cli` | `lisette diag`: a sign-in and sync diagnostic (US, EU or self-hosted). |
 | `crates/spike-nsh` | The first nsh experiment, kept as a small example. |
 
-The optional `charlotte` feature adds Lisette's rows to
-Charlotte's launcher panel
-(`cargo build -p lisette-app --features charlotte`).
+Lisette can also list its items in Charlotte's launcher panel (off unless
+turned on in Settings), through
+[charlotte-provider](https://github.com/rosinality/charlotte-provider).
 
 ## Credits
 

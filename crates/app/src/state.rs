@@ -1201,7 +1201,6 @@ pub(crate) fn copy(field: Field, id: &str) -> Copied {
 
 /// Copies a field now, for a caller that must know it is on the clipboard
 /// before it answers (Charlotte).
-#[cfg_attr(not(feature = "charlotte"), allow(dead_code))]
 pub(crate) async fn copy_now(field: Field, id: &str) -> Result<(), String> {
     let value = field_value(field, id).ok_or_else(|| format!("{} is empty.", field.label(id)))?;
     if put_on_clipboard(field.label(id), value, field.secret()).await {

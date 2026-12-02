@@ -77,7 +77,6 @@ pub(crate) fn search_limit(query: &str, limit: usize) -> Vec<Row> {
 }
 
 /// The item `id` as a row, if the open vault has it.
-#[cfg_attr(not(feature = "charlotte"), allow(dead_code))]
 pub(crate) fn row(id: &str) -> Option<Row> {
     state::entry(id).map(Row::of)
 }

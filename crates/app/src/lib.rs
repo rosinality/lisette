@@ -6,7 +6,6 @@
 
 mod agent;
 pub mod biometrics;
-#[cfg(feature = "charlotte")]
 pub mod charlotte;
 pub mod clipboard;
 mod dnd;
@@ -62,11 +61,8 @@ pub fn App() -> impl IntoElement {
     let page = computed(move || ui().with(|u| u.page));
     effect(move || state::follow_quick(page.get()));
     // Charlotte hears every lock, unlock and sign-out.
-    #[cfg(feature = "charlotte")]
-    {
-        effect(move || charlotte::page_changed(page.get()));
-        charlotte::mount();
-    }
+    effect(move || charlotte::page_changed(page.get()));
+    charlotte::mount();
     agent::mount();
     // Quick access from the menu bar's app menu (and from the host, for
     // tests and later the tray). It has no keyboard shortcut unless one is

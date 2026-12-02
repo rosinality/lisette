@@ -15,22 +15,10 @@ path = "src/main.rs"
 # Dev only: the `shots` example signs in to its fake server by itself, to
 # take screenshots. Never in a release build.
 shots = []
-# Lisette's rows in Charlotte's panel. Charlotte's provider crate is a
-# sibling checkout (../charlotte), not public: off unless asked for
-# (cargo build --features charlotte).
-charlotte = ["dep:charlotte-provider"]
 
 [[example]]
 name = "shots"
 required-features = ["shots"]
-
-[[test]]
-name = "charlotte"
-required-features = ["charlotte"]
-
-[[test]]
-name = "charlotte_socket"
-required-features = ["charlotte"]
 
 [dependencies]
 lisette-client = { path = "../client" }
@@ -46,9 +34,8 @@ serde_json = "1"
 zeroize = "1"
 # Local dates for "Password updated …".
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-# Charlotte's provider protocol (a sibling checkout of the charlotte repo),
-# with the `charlotte` feature only.
-charlotte-provider = { path = "../../../charlotte/provider", optional = true }
+# Charlotte's provider protocol (Lisette's rows in Charlotte's panel).
+charlotte-provider = { git = "https://github.com/rosinality/charlotte-provider", rev = "1d10dbe33164c09c5b1fd602e2908a1681435f99" }
 # The SSH agent socket's peer (getpeereid, LOCAL_PEERPID, proc_pidpath).
 libc = "0.2"
 

@@ -474,6 +474,11 @@ fn vault_page() -> impl IntoElement {
             view()
         },
     );
+    // Nothing keeps naming a folder that is gone.
+    effect(move || {
+        ui().with(|u| u.version);
+        state::forget_gone_folders();
+    });
     // The chosen items are only ever ones the list shows.
     effect(move || {
         let shown: Vec<String> = rows.with(|r| r.iter().map(|e| e.id.clone()).collect());

@@ -91,8 +91,13 @@ fn folders_are_added_renamed_and_deleted() {
             match (r.method.as_str(), r.path.as_str()) {
                 ("POST", "/api/folders") => {
                     let name = body()["name"].as_str().unwrap().to_owned();
-                    m.folders.push(("f-new".into(), name.clone()));
-                    Some((200, folder("f-new", &name)))
+                    let id = if m.folders.iter().any(|(i, _)| i == "f-new") {
+                        "f-later"
+                    } else {
+                        "f-new"
+                    };
+                    m.folders.push((id.into(), name.clone()));
+                    Some((200, folder(id, &name)))
                 }
                 ("PUT", "/api/folders/work") => {
                     let name = body()["name"].as_str().unwrap().to_owned();
@@ -220,6 +225,27 @@ fn folders_are_added_renamed_and_deleted() {
     wait(&mut app, "text:2 of 2 items · synced just now");
     app.press("id:cat-no-folder").unwrap();
     wait(&mut app, "text:2 of 2 items · synced just now");
+
+    // While an item is edited: Escape in the folder's name field stops
+    // only that; a folder added there is offered in the editor at once.
+    app.press("id:row-gh").unwrap();
+    app.press("id:edit-item").unwrap();
+    wait(&mut app, "id:edit-save");
+    assert_eq!(app.screen().count("id:edit-folder-f-later"), Ok(0));
+    app.press("id:new-folder").unwrap();
+    app.type_text("id:new-folder-name", "Later").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_until("field gone", Duration::from_secs(5), |s| {
+        s.count("id:new-folder-name") == Ok(0)
+    })
+    .unwrap();
+    assert_eq!(app.screen().count("id:edit-save"), Ok(1), "the edit stays");
+    app.press("id:new-folder").unwrap();
+    app.type_text("id:new-folder-name", "Later").unwrap();
+    app.submit("id:new-folder-name").unwrap();
+    wait(&mut app, "text:Folder added.");
+    wait(&mut app, "id:edit-folder-f-later");
+    app.press("id:edit-cancel").unwrap();
 
     let _ = std::fs::remove_dir_all(dir);
 }

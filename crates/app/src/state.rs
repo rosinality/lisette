@@ -2997,3 +2997,21 @@ fn folder_done(task: &FolderTask, reply: &serde_json::Value) {
         start_sync(SyncKind::Full);
     }
 }
+
+/// After the vault changed (a sync, a folder deleted): what still names a
+/// folder that is gone lets go of it, the folder's rename or delete
+/// question and the draft being edited.
+pub(crate) fn forget_gone_folders() {
+    let ids: Vec<String> = folders().into_iter().map(|f| f.id).collect();
+    let gone = |id: &String| !ids.contains(id);
+    let stale = folder_edit().with_untracked(|f| match &f.task {
+        FolderTask::Rename(id) | FolderTask::Delete(id) => !f.working && gone(id),
+        _ => false,
+    });
+    if stale {
+        folder_edit().set(FolderEdit::default());
+    }
+    if editor().with_untracked(|e| e.open && e.draft.folder_id.as_ref().is_some_and(gone)) {
+        editor().update(|e| e.draft.folder_id = None);
+    }
+}

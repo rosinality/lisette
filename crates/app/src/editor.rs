@@ -290,6 +290,15 @@ fn login_fields() -> impl IntoElement {
 }
 
 fn folder_choice() -> impl IntoElement {
+    // Follows the vault: a folder added or deleted while editing.
+    let row = dynamic(|| {
+        state::ui().with(|u| u.version);
+        folder_row().into_element()
+    });
+    view().gap_2().child(label("Folder")).child(row)
+}
+
+fn folder_row() -> impl IntoElement {
     let folders = state::folders();
     let current = move || editor().with(|e| e.draft.folder_id.clone());
     let mut row = view().flex_row().flex_wrap().gap_2().child(choice(
@@ -311,5 +320,5 @@ fn folder_choice() -> impl IntoElement {
             },
         ));
     }
-    view().gap_2().child(label("Folder")).child(row)
+    row
 }

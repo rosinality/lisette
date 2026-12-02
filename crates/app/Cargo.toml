@@ -22,7 +22,10 @@ required-features = ["shots"]
 [dependencies]
 lisette-client = { path = "../client" }
 lisette-core = { path = "../core" }
-nsh-core = "=0.7.2"
+# `svg`: the interface's icons are SVG. (Tests and the shots example get it
+# from nsh-testing anyway, so they cannot tell when it is missing:
+# scripts/make-bundle.sh checks.)
+nsh-core = { version = "=0.7.2", features = ["svg"] }
 nsh-base = { version = "=0.7.2", default-features = false }
 tokio = { version = "1", features = ["sync"] }
 base64 = "0.22"

@@ -30,6 +30,13 @@ for f in Assets.car lisette.icns; do
   [ -f "$ICON/$f" ] || { echo "missing $ICON/$f: run scripts/make-icon.sh" >&2; exit 1; }
 done
 
+# The icons are SVG: only a dev-dependency (nsh-testing) turns on nsh-core's
+# svg feature for the tests, so check the app's own build has it.
+if ! cargo tree -p "$BIN" -e normal,features -i nsh-core 2>/dev/null | grep -q 'nsh-core feature "svg"'; then
+  echo "nsh-core is built without its svg feature: the icons would not show" >&2
+  exit 1
+fi
+
 echo "==> Building $BIN (release)"
 cargo build --release -p lisette-app
 

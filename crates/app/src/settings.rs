@@ -26,8 +26,19 @@ pub(crate) fn settings_window() -> impl IntoElement {
             }
         })
         .content(|| {
-            // Scrolls: the sections are taller than the window.
-            scroll().flex_1().bg(color::BACKGROUND).child(
+            // Scrolls: the sections are taller than the window. It opens
+            // at the top (natively it opened scrolled down once the agent's
+            // section made it taller).
+            let top = element_ref();
+            spawn(async move {
+                timer(std::time::Duration::from_millis(100)).await;
+                top.scroll_to(point(px(0.0), px(0.0)), false);
+            });
+            scroll()
+                .element_ref(&top)
+                .flex_1()
+                .bg(color::BACKGROUND)
+                .child(
                 view()
                     .p_4()
                     .gap_3()

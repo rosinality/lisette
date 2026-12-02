@@ -162,6 +162,40 @@ fn touch_id_approves_signatures() {
     assert_eq!(prompts(), 2);
     assert_eq!(app.screen().count("id:agent-ask"), Ok(0));
 
+    // Locked and unlocked while Touch ID was being answered: the
+    // approval was for the session before, and signs nothing.
+    {
+        let mut b = bio.fake_state().unwrap();
+        b.approve = true;
+        b.delay = Duration::from_secs(4);
+    }
+    let h = sign_later(&sock, &blob, b"data");
+    // Touch ID is up (the fake counts the prompt after its delay).
+    routed::idle(&mut app, Duration::from_millis(300));
+    app.press_key("mod+l").unwrap();
+    wait(&mut app, "text:lisette is locked");
+    app.type_text("id:password", "asdfasdfasdf").unwrap();
+    app.submit("id:password").unwrap();
+    wait(&mut app, "text:1 of 1 items · synced just now");
+    assert_eq!(finished(&mut app, h), [protocol::FAILURE]);
+
+    // Locked and unlocked while Touch ID was being answered: the
+    // approval was for the session before, and signs nothing.
+    {
+        let mut b = bio.fake_state().unwrap();
+        b.approve = true;
+        b.delay = Duration::from_secs(4);
+    }
+    let h = sign_later(&sock, &blob, b"data");
+    // Touch ID is up (the fake counts the prompt after its delay).
+    routed::idle(&mut app, Duration::from_millis(300));
+    app.press_key("mod+l").unwrap();
+    wait(&mut app, "text:lisette is locked");
+    app.type_text("id:password", "asdfasdfasdf").unwrap();
+    app.submit("id:password").unwrap();
+    wait(&mut app, "text:1 of 1 items · synced just now");
+    assert_eq!(finished(&mut app, h), [protocol::FAILURE]);
+
     let _ = std::fs::remove_dir_all(&sock_dir);
     let _ = std::fs::remove_dir_all(dir);
 }

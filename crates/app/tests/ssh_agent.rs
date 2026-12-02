@@ -102,6 +102,12 @@ fn pump(app: &mut Headless, what: &str, ok: impl Fn(&mut Headless) -> bool) {
     }
 }
 
+/// An answer right after a question shows is not taken (a double click
+/// meant for the one before): wait that long first.
+fn settle(app: &mut Headless) {
+    routed::idle(app, Duration::from_millis(450));
+}
+
 fn finished(app: &mut Headless, h: thread::JoinHandle<Vec<u8>>) -> Vec<u8> {
     pump(app, "the client's answer", |_| h.is_finished());
     h.join().unwrap()
@@ -193,13 +199,37 @@ fn the_agent_lists_asks_signs_and_forgets() {
     let other = thread::spawn(move || list(&s2));
     pump(&mut app, "listed meanwhile", |_| other.is_finished());
     assert_eq!(other.join().unwrap().len(), 2);
+    settle(&mut app);
     app.press("id:agent-deny").unwrap();
     assert_eq!(finished(&mut app, h), [protocol::FAILURE]);
+    assert!(!asked(&mut app));
+
+    // Two at once: one question at a time. A second click right after
+    // the first Allow is not taken for the next question; Escape denies
+    // it, and Return copies nothing meanwhile.
+    let first = sign_later(&sock, &blob("ed25519"), b"one");
+    pump(&mut app, "asked", asked);
+    let second = sign_later(&sock, &blob("ed25519"), b"two");
+    assert_eq!(app.screen().count("id:agent-ask-path"), Ok(1));
+    settle(&mut app);
+    app.press("id:agent-allow").unwrap();
+    assert_eq!(finished(&mut app, first)[0], SIGN_RESPONSE);
+    pump(&mut app, "asked again", asked);
+    app.press("id:agent-allow").unwrap();
+    routed::idle(&mut app, Duration::from_millis(100));
+    assert!(asked(&mut app), "a double click allowed the next request");
+    app.press_key("enter").unwrap();
+    routed::idle(&mut app, Duration::from_millis(100));
+    assert!(!app.screen().shows("Password is empty."));
+    settle(&mut app);
+    app.press_key("escape").unwrap();
+    assert_eq!(finished(&mut app, second), [protocol::FAILURE]);
     assert!(!asked(&mut app));
 
     // Allowed: the signature verifies with the public key.
     let h = sign_later(&sock, &blob("ed25519"), b"data");
     pump(&mut app, "asked", asked);
+    settle(&mut app);
     app.press("id:agent-allow").unwrap();
     let r = finished(&mut app, h);
     assert_eq!(r[0], SIGN_RESPONSE);
@@ -241,6 +271,7 @@ fn the_agent_lists_asks_signs_and_forgets() {
     };
     let h = rsa_sign(&sock, b"data", protocol::RSA_SHA2_512);
     pump(&mut app, "asked", asked);
+    settle(&mut app);
     app.press("id:agent-allow").unwrap();
     assert_eq!(finished(&mut app, h)[0], SIGN_RESPONSE);
     // Again: not asked (remembered). RSA asked with no SHA-2 flag (SHA-1)
@@ -262,6 +293,7 @@ fn the_agent_lists_asks_signs_and_forgets() {
     wait(&mut app, "text:3 of 3 items · synced just now");
     let h = rsa_sign(&sock, b"third", protocol::RSA_SHA2_256);
     pump(&mut app, "asked again after the lock", asked);
+    settle(&mut app);
     app.press("id:agent-deny").unwrap();
     assert_eq!(finished(&mut app, h), [protocol::FAILURE]);
 
@@ -288,6 +320,7 @@ fn the_agent_lists_asks_signs_and_forgets() {
             &mut app,
             "text:\u{201c}ssh-keygen\u{201d} wants to use the SSH key \u{201c}Deploy key\u{201d}.",
         );
+        settle(&mut app);
         app.press("id:agent-allow").unwrap();
         pump(&mut app, "ssh-keygen done", |_| h.is_finished());
         let out = h.join().unwrap();

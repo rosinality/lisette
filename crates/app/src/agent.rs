@@ -94,6 +94,8 @@ pub(crate) struct Ask {
     pub key: String,
     /// The asking program.
     pub client: String,
+    /// Its executable's path, when known.
+    pub path: Option<String>,
 }
 
 pub(crate) fn ask() -> Signal<Ask> {
@@ -108,8 +110,11 @@ thread_local! {
     static ASKING: Cell<bool> = const { Cell::new(false) };
     /// The answer to the request in the window.
     static ANSWER: Cell<Option<(u64, bool)>> = const { Cell::new(None) };
+    /// When the question showed: an answer right after it (a double click
+    /// meant for the one before) is not taken.
+    static SHOWN_AT: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Keys allowed for a program until lisette locks: (item id,
-    /// program path or name).
+    /// program path).
     static REMEMBERED: RefCell<HashSet<(String, String)>> = RefCell::new(HashSet::new());
 }
 
@@ -169,16 +174,21 @@ async fn signed(key: Vec<u8>, data: Vec<u8>, flags: u32, client: Client) -> Opti
         .unwrap_or_default()
         .into_iter()
         .find(|k| protocol::public_blob(&k.public_key).as_deref() == Some(key.as_slice()))?;
-    let who = client.path.clone().unwrap_or_else(|| client.name.clone());
-    let remember = state::app_config().config.ssh_agent_remember();
-    let known =
-        remember && REMEMBERED.with(|r| r.borrow().contains(&(item.id.clone(), who.clone())));
+    // Remembered only for a program whose path is known: unknown ones
+    // would all share one approval.
+    let who = client
+        .path
+        .clone()
+        .filter(|_| state::app_config().config.ssh_agent_remember());
+    let known = who
+        .as_ref()
+        .is_some_and(|w| REMEMBERED.with(|r| r.borrow().contains(&(item.id.clone(), w.clone()))));
     if !known {
         if !approve(&item.name, &client).await {
             return None;
         }
-        if remember {
-            REMEMBERED.with(|r| r.borrow_mut().insert((item.id.clone(), who)));
+        if let Some(w) = who {
+            REMEMBERED.with(|r| r.borrow_mut().insert((item.id.clone(), w)));
         }
     }
     // Still the session it was asked in, still unlocked.
@@ -229,10 +239,12 @@ async fn approve(key: &str, client: &Client) -> bool {
                 r.set(r.get() + 1);
                 r.get()
             });
+            SHOWN_AT.with(|t| t.set(Some(Instant::now())));
             ask().set(Ask {
                 request,
                 key: key.to_owned(),
                 client: client.name.clone(),
+                path: client.path.clone(),
             });
             if cfg.return_focus {
                 state::show_main();
@@ -266,6 +278,7 @@ pub(crate) fn demo_ask(key: &str, client: &str) {
         request: u64::MAX,
         key: key.to_owned(),
         client: client.to_owned(),
+        path: Some(format!("/usr/bin/{client}")),
     });
 }
 
@@ -279,8 +292,17 @@ pub(crate) fn deny() {
     answer(false);
 }
 
+/// How soon after a question shows its answer is taken.
+const SETTLE: Duration = Duration::from_millis(400);
+
 fn answer(yes: bool) {
     let request = ask().with_untracked(|a| a.request);
+    if SHOWN_AT
+        .with(Cell::get)
+        .is_some_and(|t| t.elapsed() < SETTLE)
+    {
+        return;
+    }
     if request != 0 {
         ANSWER.with(|a| a.set(Some((request, yes))));
         ask().set(Ask::default());

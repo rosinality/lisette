@@ -456,10 +456,32 @@ fn vault_page() -> impl IntoElement {
     // Nor while a folder is named or its deletion asked.
     let foldering =
         computed(move || state::folder_edit().with(|f| f.task != state::FolderTask::Nothing));
+    // Nor while the SSH agent asks: Escape there denies.
+    let agent_asking = computed(move || agent::ask().with(|a| a.request != 0));
     let list_keys = when(
-        move || !editing.get() && !asking.get() && !trashing.get() && !foldering.get(),
+        move || {
+            !editing.get()
+                && !asking.get()
+                && !trashing.get()
+                && !foldering.get()
+                && !agent_asking.get()
+        },
         move || {
             list_key_bindings(rows, selected);
+            view()
+        },
+    );
+    let agent_keys = when(
+        move || agent_asking.get(),
+        || {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    ..Default::default()
+                },
+                |_| agent::deny(),
+            );
             view()
         },
     );
@@ -500,6 +522,7 @@ fn vault_page() -> impl IntoElement {
         .flex_row()
         .child(list_keys)
         .child(trash_keys)
+        .child(agent_keys)
         .child(dnd::drag_overlay())
         .child(agent_ask())
         .child(sidebar())
@@ -1095,8 +1118,9 @@ fn agent_ask() -> impl IntoElement {
     when(
         || agent::ask().with(|a| a.request != 0),
         || {
-            // Placed as the drag badge is (an overlay without explicit
-            // edges draws nothing in the native window).
+            // Placed as the drag badge is, with left and top: with
+            // inset_0, items_center and pt instead, the native window drew
+            // nothing (headless saw it either way).
             overlay()
                 .focusable(false)
                 .style_with(|s| s.left(px(320.0)).top(px(56.0)))
@@ -1131,6 +1155,11 @@ fn agent_ask() -> impl IntoElement {
                                     .text_color(color::TEXT),
                                 ),
                         )
+                        .child(muted_line(|| {
+                            agent::ask().with(|a| {
+                                a.path.clone().unwrap_or_else(|| "(its path is unknown)".into())
+                            })
+                        }).test_id("agent-ask-path").font_family("monospace"))
                         .child(muted(
                             "Allow it only if you just ran ssh, git or another tool that signs with this key.",
                         ))

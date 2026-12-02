@@ -22,7 +22,9 @@
 //!
 //! As the official clients do, a changed password moves the old one into
 //! the password history (five kept) and stamps `passwordRevisionDate`, a
-//! hidden custom field changed or removed goes there too ("PIN: 1234"),
+//! hidden custom field changed or removed goes there too ("PIN: 1234",
+//! matched by name: bitwarden/clients cipher.service.ts
+//! `updateModelfromExistingCipher`, read in summary, not verbatim),
 //! and every new website gets its checksum.
 //! The request carries `lastKnownRevisionDate` from the item the edit
 //! started from: if the item changed elsewhere since, the server refuses
@@ -642,24 +644,41 @@ impl Vault {
         if let Some((object, specs)) = parts(kind) {
             let old = item.get(object).filter(|o| !o.is_null());
             let mut obj = old.and_then(Value::as_object).cloned().unwrap_or_default();
+            // Only what was changed is tidied (trimmed, the expiry put as
+            // Bitwarden keeps it, the brand guessed): a value as stored,
+            // however it looks, is carried as it was.
+            let mut olds = Vec::with_capacity(specs.len());
+            for p in specs {
+                olds.push(plain(key, old.and_then(|o| o.get(p.key)))?);
+            }
+            let typed = |i: usize| draft.parts.get(i).map_or("", |v| v.as_str());
+            let changed: Vec<bool> = (0..specs.len())
+                .map(|i| typed(i) != olds[i].as_str())
+                .collect();
             let mut values: Vec<String> = (0..specs.len())
                 .map(|i| {
-                    draft
-                        .parts
-                        .get(i)
-                        .map(|v| v.trim().to_owned())
-                        .unwrap_or_default()
+                    if changed[i] {
+                        typed(i).trim().to_owned()
+                    } else {
+                        olds[i].to_string()
+                    }
                 })
                 .collect();
             if kind == Kind::Card {
                 let at = |k: &str| specs.iter().position(|p| p.key == k).unwrap_or(0);
-                let (m, y) = expiry(&values[at("expMonth")], &values[at("expYear")])?;
-                values[at("expMonth")] = m;
-                values[at("expYear")] = y;
-                if values[at("brand")].is_empty()
-                    && let Some(b) = card_brand(&values[at("number")])
+                let (m, y) = (at("expMonth"), at("expYear"));
+                if changed[m] {
+                    values[m] = expiry(&values[m], "")?.0;
+                }
+                if changed[y] {
+                    values[y] = expiry("", &values[y])?.1;
+                }
+                let b = at("brand");
+                if changed[at("number")]
+                    && values[b].is_empty()
+                    && let Some(guess) = card_brand(&values[at("number")])
                 {
-                    values[at("brand")] = b.to_owned();
+                    values[b] = guess.to_owned();
                 }
             }
             for (p, new) in specs.iter().zip(&values) {
@@ -686,7 +705,8 @@ impl Vault {
             if f.from.is_none() && f.name.trim().is_empty() && f.value.is_empty() {
                 continue;
             }
-            if f.kind != FieldKind::Linked && f.name.trim().is_empty() {
+            // Nameless fields come from imports: only a new one needs a name.
+            if f.from.is_none() && f.name.trim().is_empty() {
                 return refuse("A custom field needs a name.");
             }
             match old {

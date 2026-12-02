@@ -559,6 +559,27 @@ fn cards_identities_and_ssh_keys_carry_everything_unchanged() {
         }
         assert!(req.get("data").is_none() && req.get("login").is_none());
     }
+    // As imports leave them: a month "03", a year "29", no brand, a
+    // trailing space, a nameless field and one with no value. Carried as
+    // they are, and the save is not refused.
+    let mut messy = w.kind_item(3);
+    messy["card"] = json!({ "cardholderName": w.enc("Ada "), "number": w.enc("4111111111111111"),
+                            "expMonth": w.enc("03"), "expYear": w.enc("29") });
+    messy["fields"] = json!([
+        { "type": 0, "name": null, "value": w.enc("no name"), "linkedId": null },
+        { "type": 1, "name": w.enc("Empty"), "value": null, "linkedId": null },
+    ]);
+    let vault = w.offline(vec![messy.clone()]).unlock(&password()).unwrap();
+    let (original, mut draft) = vault.begin_edit("full").unwrap();
+    let req = vault.edit_request(&original, &draft).unwrap();
+    assert_eq!(req["card"], messy["card"]);
+    assert_eq!(req["fields"], messy["fields"]);
+    assert_eq!(req["passwordHistory"], messy["passwordHistory"]);
+    // A rename of it is not refused either, and touches no card field.
+    draft.name = Zeroizing::new("Renamed".into());
+    let req = vault.edit_request(&original, &draft).unwrap();
+    assert_eq!(req["card"], messy["card"]);
+
     // A card's draft holds its fields decrypted, in the editor's order.
     let vault = w.offline(vec![w.kind_item(3)]).unlock(&password()).unwrap();
     let (_, draft) = vault.begin_edit("full").unwrap();

@@ -522,10 +522,33 @@ fn custom_fields() -> impl IntoElement {
             move || set(|d| d.fields.push(CustomField::new(kind))),
         )
     };
+    // Hidden values shown while typed (a card's or identity's own switch
+    // does the same for theirs).
+    let any_hidden = move || {
+        editor().with(|e| {
+            e.draft.fields.iter().any(|f| f.kind == FieldKind::Hidden)
+                && !matches!(e.draft.kind, Some(Kind::Card | Kind::Identity))
+        })
+    };
+    let show = when(any_hidden, || {
+        view().flex_row().child(choice(
+            move || {
+                if editor().with(|e| e.show_password) {
+                    "Hide hidden values".into()
+                } else {
+                    "Show hidden values".into()
+                }
+            },
+            "edit-show-fields",
+            || false,
+            || editor().update(|e| e.show_password = !e.show_password),
+        ))
+    });
     view()
         .gap_2()
         .child(label("Custom fields"))
         .child(rows)
+        .child(show)
         .child(
             view()
                 .flex_row()
